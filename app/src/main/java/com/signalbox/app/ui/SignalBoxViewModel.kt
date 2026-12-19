@@ -6,6 +6,9 @@ import androidx.lifecycle.viewModelScope
 import com.signalbox.app.data.local.PendingMergeRecord
 import com.signalbox.app.data.repository.ImportSummary
 import com.signalbox.app.data.repository.SignalRepository
+import com.signalbox.app.data.xuexitong.XuexitongCookieStore
+import com.signalbox.app.data.xuexitong.XuexitongSyncClient
+import com.signalbox.app.data.xuexitong.XuexitongSyncResult
 import com.signalbox.domain.model.DedupDecision
 import com.signalbox.domain.model.SignalItem
 import com.signalbox.domain.model.SignalSource
@@ -18,6 +21,7 @@ import com.signalbox.domain.parser.SignalTextParser
 import com.signalbox.domain.parser.TextNormalizer
 import com.signalbox.domain.parser.XiaoQBatchParser
 import com.signalbox.domain.service.UrgencyAndConflictCalculator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -75,6 +79,9 @@ data class SignalBoxUiState(
     val importError: String? = null,
     val quickAddError: String? = null,
     val isSubmitting: Boolean = false,
+    val isXuexitongConnected: Boolean = false,
+    val isSyncingXuexitong: Boolean = false,
+    val xuexitongLastSyncMillis: Long? = null,
     val feedbackMessage: String? = null
 ) {
     val totalPendingReviewCount: Int
@@ -91,16 +98,22 @@ private data class LocalControlsState(
     val importError: String? = null,
     val quickAddError: String? = null,
     val isSubmitting: Boolean = false,
+    val isSyncingXuexitong: Boolean = false,
     val feedbackMessage: String? = null
 )
 
 class SignalBoxViewModel(
     private val repository: SignalRepository,
+    private val xuexitongCookieStore: XuexitongCookieStore,
+    private val xuexitongSyncClient: XuexitongSyncClient = XuexitongSyncClient(),
+    private val scheduleXuexitongSync: () -> Unit = {},
+    private val cancelXuexitongSync: () -> Unit = {},
     private val xiaoQBatchParser: XiaoQBatchParser = XiaoQBatchParser(),
     private val signalTextParser: SignalTextParser = SignalTextParser()
 ) : ViewModel() {
 
     private val controls = MutableStateFlow(LocalControlsState())
+    private var activeSyncRequestId: Long = 0L
 
     private val tickerFlow: Flow<LocalDateTime> = flow {
         while (currentCoroutineContext().isActive) {
@@ -113,8 +126,9 @@ class SignalBoxViewModel(
         repository.observeSignals(),
         repository.observePendingMerges(),
         controls,
+        xuexitongCookieStore.sessionState,
         tickerFlow
-    ) { allSignals, pendingRecords, ctrl, now ->
+    ) { allSignals, pendingRecords, ctrl, sessionState, now ->
         val conflicts = UrgencyAndConflictCalculator.detectConflicts(allSignals)
         val conflictIds = conflicts.flatMap { it.signalIds }.toSet()
         val conflictDescMap = buildMap<String, String> {
@@ -160,12 +174,18 @@ class SignalBoxViewModel(
             importError = ctrl.importError,
             quickAddError = ctrl.quickAddError,
             isSubmitting = ctrl.isSubmitting,
+            isXuexitongConnected = sessionState.isConnected,
+            isSyncingXuexitong = ctrl.isSyncingXuexitong,
+            xuexitongLastSyncMillis = sessionState.lastSyncMillis,
             feedbackMessage = ctrl.feedbackMessage
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = SignalBoxUiState()
+        initialValue = SignalBoxUiState(
+            isXuexitongConnected = xuexitongCookieStore.sessionState.value.isConnected,
+            xuexitongLastSyncMillis = xuexitongCookieStore.sessionState.value.lastSyncMillis
+        )
     )
 
     init {
@@ -401,6 +421,129 @@ class SignalBoxViewModel(
         }
     }
 
+    fun onXuexitongLoginSuccess(
+        cookieHeader: String,
+        onCompleted: (ImportSummary) -> Unit = {}
+    ) {
+        xuexitongCookieStore.saveCookie(cookieHeader)
+        if (!xuexitongCookieStore.sessionState.value.isConnected) {
+            controls.update {
+                it.copy(feedbackMessage = "未检测到有效的学习通登录凭证，请重新登录")
+            }
+            return
+        }
+        activeSyncRequestId++
+        controls.update { it.copy(isSyncingXuexitong = false) }
+        scheduleXuexitongSync()
+        syncXuexitongNow(onCompleted)
+    }
+
+    fun syncXuexitongNow(onCompleted: (ImportSummary) -> Unit = {}) {
+        if (controls.value.isSyncingXuexitong) return
+        val (expectedVersion, cookie) = xuexitongCookieStore.readSessionSnapshot()
+        if (!XuexitongCookieStore.hasAuthCookies(cookie)) {
+            if (xuexitongCookieStore.clearSessionIfVersionMatches(expectedVersion)) {
+                cancelXuexitongSync()
+                controls.update {
+                    it.copy(
+                        isSyncingXuexitong = false,
+                        feedbackMessage = "学习通登录已失效，请重新登录"
+                    )
+                }
+            }
+            return
+        }
+
+        val requestId = ++activeSyncRequestId
+        controls.update { it.copy(isSyncingXuexitong = true) }
+        viewModelScope.launch {
+            try {
+                when (val result = xuexitongSyncClient.syncUnsubmittedAssignments(cookie!!)) {
+                    is XuexitongSyncResult.Success -> {
+                        if (xuexitongCookieStore.sessionState.value.sessionVersion != expectedVersion) {
+                            finishSyncIfActive(requestId)
+                            return@launch
+                        }
+                        val summary = if (result.items.isNotEmpty()) {
+                            repository.importSignals(result.items)
+                        } else {
+                            ImportSummary()
+                        }
+                        val syncedAt = System.currentTimeMillis()
+                        val updated = xuexitongCookieStore.setLastSyncTimeMillisIfVersionMatches(
+                            expectedVersion = expectedVersion,
+                            epochMillis = syncedAt
+                        )
+                        if (updated) {
+                            val feedback = when {
+                                result.courseCount == 0 -> "学习通同步完成：暂未发现课程"
+                                result.items.isEmpty() -> "学习通同步完成（${result.courseCount} 门课）：暂无未提交作业"
+                                else -> "学习通同步完成（${result.courseCount} 门课，未交 ${result.items.size} 项）：${summary.toUserMessage().removePrefix("导入完成：")}"
+                            }
+                            finishSyncIfActive(requestId, feedbackMessage = feedback)
+                            onCompleted(summary)
+                        } else {
+                            finishSyncIfActive(requestId)
+                        }
+                    }
+
+                    is XuexitongSyncResult.SessionExpired -> {
+                        if (xuexitongCookieStore.clearSessionIfVersionMatches(expectedVersion)) {
+                            cancelXuexitongSync()
+                            finishSyncIfActive(
+                                requestId,
+                                feedbackMessage = result.message.ifBlank { "学习通登录已失效，请重新登录" }
+                            )
+                        } else {
+                            finishSyncIfActive(requestId)
+                        }
+                    }
+
+                    is XuexitongSyncResult.NetworkError -> {
+                        val isCurrentSession =
+                            xuexitongCookieStore.sessionState.value.sessionVersion == expectedVersion
+                        finishSyncIfActive(
+                            requestId,
+                            feedbackMessage = if (isCurrentSession) "学习通同步失败：${result.message}" else null
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                finishSyncIfActive(requestId)
+                throw e
+            } catch (_: Exception) {
+                val isCurrentSession =
+                    xuexitongCookieStore.sessionState.value.sessionVersion == expectedVersion
+                finishSyncIfActive(
+                    requestId,
+                    feedbackMessage = if (isCurrentSession) "学习通同步失败，请稍后重试" else null
+                )
+            }
+        }
+    }
+
+    fun disconnectXuexitong() {
+        activeSyncRequestId++
+        xuexitongCookieStore.clearSession()
+        cancelXuexitongSync()
+        controls.update {
+            it.copy(
+                isSyncingXuexitong = false,
+                feedbackMessage = "已退出超星学习通并清理本地登录态"
+            )
+        }
+    }
+
+    private fun finishSyncIfActive(requestId: Long, feedbackMessage: String? = null) {
+        controls.update { current ->
+            val nextSyncing = if (activeSyncRequestId == requestId) false else current.isSyncingXuexitong
+            current.copy(
+                isSyncingXuexitong = nextSyncing,
+                feedbackMessage = feedbackMessage ?: current.feedbackMessage
+            )
+        }
+    }
+
     fun showFeedback(message: String) {
         controls.update { it.copy(feedbackMessage = message) }
     }
@@ -444,14 +587,26 @@ class SignalBoxViewModel(
     }
 
     companion object {
-        fun factory(repository: SignalRepository): ViewModelProvider.Factory {
+        fun factory(
+            repository: SignalRepository,
+            xuexitongCookieStore: XuexitongCookieStore,
+            xuexitongSyncClient: XuexitongSyncClient = XuexitongSyncClient(),
+            scheduleXuexitongSync: () -> Unit = {},
+            cancelXuexitongSync: () -> Unit = {}
+        ): ViewModelProvider.Factory {
             return object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
                     require(modelClass.isAssignableFrom(SignalBoxViewModel::class.java)) {
                         "Unknown ViewModel class: ${modelClass.name}"
                     }
-                    return SignalBoxViewModel(repository = repository) as T
+                    return SignalBoxViewModel(
+                        repository = repository,
+                        xuexitongCookieStore = xuexitongCookieStore,
+                        xuexitongSyncClient = xuexitongSyncClient,
+                        scheduleXuexitongSync = scheduleXuexitongSync,
+                        cancelXuexitongSync = cancelXuexitongSync
+                    ) as T
                 }
             }
         }

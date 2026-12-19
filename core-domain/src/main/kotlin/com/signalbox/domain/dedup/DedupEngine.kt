@@ -172,7 +172,9 @@ class DedupEngine(
 
         val oldMethod = existing.submissionInfo.method?.trim().orEmpty()
         val newMethod = incoming.submissionInfo.method?.trim().orEmpty()
-        if (oldMethod.isNotBlank() && newMethod.isNotBlank() && !oldMethod.equals(newMethod, ignoreCase = true)) {
+        if (oldMethod.isNotBlank() && newMethod.isNotBlank() &&
+            !canonicalSubmissionMethod(oldMethod).equals(canonicalSubmissionMethod(newMethod), ignoreCase = true)
+        ) {
             diffs.add(FieldDiff("提交方式", oldMethod, newMethod))
         }
 
@@ -234,6 +236,14 @@ class DedupEngine(
             ),
             updatedAt = incoming.updatedAt
         )
+    }
+
+    private fun canonicalSubmissionMethod(raw: String): String {
+        val trimmed = raw.trim()
+        return when {
+            trimmed.contains("学习通") || trimmed.contains("超星") -> "学习通"
+            else -> trimmed
+        }
     }
 
     private fun extractNumbers(text: String): List<String> =

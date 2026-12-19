@@ -3,6 +3,9 @@ package com.signalbox.app
 import android.app.Application
 import com.signalbox.app.data.local.SignalBoxDatabase
 import com.signalbox.app.data.repository.SignalRepository
+import com.signalbox.app.data.xuexitong.XuexitongCookieStore
+import com.signalbox.app.data.xuexitong.XuexitongSyncClient
+import com.signalbox.app.data.xuexitong.XuexitongSyncWorker
 
 class SignalBoxApp : Application() {
 
@@ -19,6 +22,21 @@ class SignalBoxApp : Application() {
             hasSeededDemo = { prefs.getBoolean(KEY_DEMO_SEEDED, false) },
             markDemoSeeded = { prefs.edit().putBoolean(KEY_DEMO_SEEDED, true).apply() }
         )
+    }
+
+    val xuexitongCookieStore: XuexitongCookieStore by lazy {
+        XuexitongCookieStore(applicationContext)
+    }
+
+    val xuexitongSyncClient: XuexitongSyncClient by lazy {
+        XuexitongSyncClient()
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        if (xuexitongCookieStore.hasValidSession()) {
+            XuexitongSyncWorker.schedulePeriodic(applicationContext)
+        }
     }
 
     companion object {
