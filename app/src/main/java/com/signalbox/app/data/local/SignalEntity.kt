@@ -1,5 +1,6 @@
 package com.signalbox.app.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -26,5 +27,7 @@ data class SignalEntity(
     val fingerprint: String,
     val createdAtIso: String,
     val updatedAtIso: String,
-    val reminderOffsetsCsv: String = "72,24,6,2"
+    val reminderOffsetsCsv: String = "72,24,6,2",
+    @ColumnInfo(defaultValue = "'[]'")
+    val customRemindersJson: String = "[]"
 )

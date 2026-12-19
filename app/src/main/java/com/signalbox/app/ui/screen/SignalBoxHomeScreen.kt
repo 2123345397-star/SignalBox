@@ -70,6 +70,7 @@ import com.signalbox.app.ui.components.NeumorphicControlButton
 import com.signalbox.app.ui.components.NotificationSetupDialog
 import com.signalbox.app.ui.components.PendingMergeSheet
 import com.signalbox.app.ui.components.QuickAddDialog
+import com.signalbox.app.ui.components.ReminderConfigDialog
 import com.signalbox.app.ui.components.ScrollDrivenRevealCard
 import com.signalbox.app.ui.components.SignalCard
 import com.signalbox.app.ui.components.SuspectedUpdateDialog
@@ -114,8 +115,15 @@ fun SignalBoxHomeScreen(
     var showSuspectedUpdateDialog by remember { mutableStateOf(false) }
     var showPendingMergeSheet by remember { mutableStateOf(false) }
     var showNotificationSetupDialog by remember { mutableStateOf(false) }
+    var reminderConfigTargetId by remember { mutableStateOf<String?>(null) }
     var pendingOpenSuspectedUpdates by remember { mutableStateOf(false) }
     var guardStatus by remember { mutableStateOf(NotificationPermissionHelper.readStatus(context)) }
+
+    val reminderConfigTarget = remember(reminderConfigTargetId, uiState.allSignals) {
+        reminderConfigTargetId?.let { targetId ->
+            uiState.allSignals.firstOrNull { it.id == targetId }
+        }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -188,6 +196,7 @@ fun SignalBoxHomeScreen(
         showSuspectedUpdateDialog = false
         showPendingMergeSheet = false
         showNotificationSetupDialog = false
+        reminderConfigTargetId = null
         pendingOpenSuspectedUpdates = false
 
         when (launchAction.action) {
@@ -273,6 +282,23 @@ fun SignalBoxHomeScreen(
                         }
                     },
                     onDisconnectClick = viewModel::disconnectXuexitong,
+                    onUrgencyCardClick = {
+                        if (metrics.activeConflictCount > 0) {
+                            val collidingTitles = uiState.allSignals
+                                .filter { it.status == SignalStatus.PENDING && it.id in uiState.conflictIds }
+                                .map { it.title }
+                                .take(3)
+                            val uniqueDescriptions = uiState.conflictDescriptions.values.distinct().take(2)
+                            val descPart = uniqueDescriptions.joinToString("；")
+                            val titlePart = collidingTitles.joinToString("、")
+                            val suffix = if (metrics.activeConflictCount > collidingTitles.size) " 等" else ""
+                            viewModel.showFeedback("撞车预警（$titlePart$suffix）：$descPart")
+                        } else if (metrics.urgentCount > 0) {
+                            viewModel.showFeedback("当前有 ${metrics.urgentCount} 项紧迫任务（含 ${metrics.overdueCount} 项逾期），暂无 DDL 撞车")
+                        } else {
+                            viewModel.showFeedback("当前节奏平稳，暂无 24 小时内紧迫或撞车任务")
+                        }
+                    },
                     onOpenPendingReview = {
                         when {
                             uiState.suspectedUpdates.isNotEmpty() -> showSuspectedUpdateDialog = true
@@ -387,6 +413,9 @@ fun SignalBoxHomeScreen(
                                     viewModel.updateSingleImportSource(item.primarySource)
                                 }
                                 showImportSheet = true
+                            },
+                            onConfigureReminders = {
+                                reminderConfigTargetId = item.id
                             }
                         )
                     }
@@ -494,6 +523,21 @@ fun SignalBoxHomeScreen(
             onDismiss = { showNotificationSetupDialog = false }
         )
     }
+
+    if (reminderConfigTarget != null) {
+        ReminderConfigDialog(
+            item = reminderConfigTarget,
+            onSave = { offsetsHours, customPoints ->
+                viewModel.updateSignalReminders(
+                    signalId = reminderConfigTarget.id,
+                    offsetsHours = offsetsHours,
+                    customPoints = customPoints,
+                    onSuccess = { reminderConfigTargetId = null }
+                )
+            },
+            onDismiss = { reminderConfigTargetId = null }
+        )
+    }
 }
 
 @Composable
@@ -509,6 +553,7 @@ private fun BentoDashboardGrid(
     onLoginClick: () -> Unit,
     onSyncNowClick: () -> Unit,
     onDisconnectClick: () -> Unit,
+    onUrgencyCardClick: () -> Unit,
     onOpenPendingReview: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -701,7 +746,8 @@ private fun BentoDashboardGrid(
             BentoCard(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
+                    .weight(1f),
+                onClick = onUrgencyCardClick
             ) {
                 Column(
                     modifier = Modifier

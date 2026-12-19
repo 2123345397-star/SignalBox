@@ -9,6 +9,7 @@ import com.signalbox.app.data.repository.SignalRepository
 import com.signalbox.app.data.xuexitong.XuexitongCookieStore
 import com.signalbox.app.data.xuexitong.XuexitongSyncClient
 import com.signalbox.app.data.xuexitong.XuexitongSyncResult
+import com.signalbox.domain.model.CustomReminderPoint
 import com.signalbox.domain.model.DedupDecision
 import com.signalbox.domain.model.SignalItem
 import com.signalbox.domain.model.SignalSource
@@ -420,6 +421,38 @@ class SignalBoxViewModel(
         viewModelScope.launch {
             repository.deleteSignal(signalId)
             showFeedback("已删除该待办")
+        }
+    }
+
+    fun updateSignalReminders(
+        signalId: String,
+        offsetsHours: List<Int>,
+        customPoints: List<CustomReminderPoint>,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val cleanedOffsets = offsetsHours.filter { it > 0 }.distinct().sortedDescending()
+            val cleanedPoints = customPoints.sortedBy { it.triggerAt }
+            val updated = repository.updateReminderConfig(
+                signalId = signalId,
+                reminderOffsetsHours = cleanedOffsets,
+                customReminderPoints = cleanedPoints
+            )
+            if (updated) {
+                val refreshed = repository.getSignalById(signalId)
+                val futureCount = refreshed?.let {
+                    UrgencyAndConflictCalculator.buildEscalatingReminderPlan(it, LocalDateTime.now()).size
+                } ?: 0
+                val message = when {
+                    cleanedOffsets.isEmpty() && cleanedPoints.isEmpty() -> "已关闭该待办的系统提醒"
+                    futureCount > 0 -> "已保存提醒方案，未来将触发 $futureCount 次提醒"
+                    else -> "已保存提醒方案（当前暂无未来可触发节点）"
+                }
+                showFeedback(message)
+                onSuccess()
+            } else {
+                showFeedback("未找到该待办，无法保存提醒方案")
+            }
         }
     }
 

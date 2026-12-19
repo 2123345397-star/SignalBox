@@ -1,7 +1,9 @@
 package com.signalbox.app.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -9,7 +11,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -22,6 +26,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -60,11 +65,18 @@ fun SignalCard(
     onToggleComplete: () -> Unit,
     onDelete: () -> Unit,
     onFixTruncation: () -> Unit,
+    onConfigureReminders: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isCompleted = item.status == SignalStatus.COMPLETED
     val urgency = UrgencyAndConflictCalculator.classifyUrgency(item, now)
     val isHighUrgency = !isCompleted && (urgency == UrgencyLevel.OVERDUE || urgency == UrgencyLevel.CRITICAL_24H)
+    val upcomingReminderCount = if (isCompleted) {
+        0
+    } else {
+        UrgencyAndConflictCalculator.buildEscalatingReminderPlan(item, now).size
+    }
+    val isReminderMuted = item.reminderOffsetsHours.isEmpty() && item.customReminderPoints.isEmpty()
 
     val containerColor = when {
         isCompleted -> SignalBoxPalette.CardMutedSurface
@@ -205,15 +217,28 @@ fun SignalCard(
                 Spacer(modifier = Modifier.height(10.dp))
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.82f),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.40f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "时间冲突 · ${conflictDescription ?: "与同日或 6 小时内其他 DDL 临近"}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.error)
+                        )
+                        Text(
+                            text = "DDL 撞车标红 · ${conflictDescription ?: "与同日或跨午夜 6 小时内其他待办临近"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
                 }
             }
 
@@ -267,15 +292,40 @@ fun SignalCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(
-                    onClick = onDelete,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "删除",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = SignalBoxPalette.InkMuted
-                    )
+                    val reminderLabel = when {
+                        isReminderMuted -> "已静音"
+                        upcomingReminderCount > 0 -> "提醒 · $upcomingReminderCount"
+                        else -> "提醒"
+                    }
+                    TextButton(
+                        onClick = onConfigureReminders,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = reminderLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = if (!isCompleted && upcomingReminderCount > 0) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                SignalBoxPalette.InkMuted
+                            }
+                        )
+                    }
+                    TextButton(
+                        onClick = onDelete,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "删除",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SignalBoxPalette.InkMuted
+                        )
+                    }
                 }
             }
         }
