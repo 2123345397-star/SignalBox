@@ -14,16 +14,30 @@ import java.util.UUID
 class XiaoQBatchParser {
 
     private val listPrefixRegex = Regex("""^\s*(\d+[.、)）]\s*|[-*•·]\s*)""")
-    private val emptyPlaceholders = setOf("无", "暂无", "未说明", "无要求", "待定", "-", "--", "none", "n/a")
+    private val emptyPlaceholders = setOf("无", "暂无", "未说明", "无要求", "待定", "待通知", "-", "--", "none", "n/a")
 
     fun isLikelyXiaoQOutput(clipboardText: String): Boolean {
         if (clipboardText.isBlank()) return false
-        val lines = clipboardText.lines().map { it.trim() }.filter { it.isNotBlank() }
-        val pipeLines = lines.count { line ->
+        if (!clipboardText.contains("｜") && !clipboardText.contains("|")) return false
+
+        val lines = clipboardText.lines()
+            .map { listPrefixRegex.replace(it.trim(), "").trim() }
+            .filter { it.isNotBlank() && !isMarkdownSeparatorRow(it) && (it.contains("｜") || it.contains("|")) }
+
+        for (line in lines) {
             val parts = splitColumns(line)
-            parts.size >= 3
+            if (parts.size < 3 || parts[0].isBlank()) continue
+
+            if (isHeaderRow(parts[0], parts[1])) return true
+
+            val rawDeadline = parts[1]
+            if (parts[0].lowercase() !in emptyPlaceholders &&
+                (rawDeadline.lowercase() in emptyPlaceholders || ChineseDateTimeParser.parse(rawDeadline) != null)
+            ) {
+                return true
+            }
         }
-        return pipeLines >= 1 && (clipboardText.contains("｜") || clipboardText.contains("|"))
+        return false
     }
 
     fun parse(

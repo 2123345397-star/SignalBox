@@ -18,7 +18,9 @@ class SignalNotificationListenerService : NotificationListenerService() {
     private val extractor = NotificationTextExtractor()
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        val notification = sbn?.notification ?: return
+        val packageName = sbn?.packageName ?: return
+        if (!NotificationTextExtractor.isSupportedPackage(packageName)) return
+        val notification = sbn.notification ?: return
         val extras = notification.extras ?: return
 
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
@@ -27,7 +29,7 @@ class SignalNotificationListenerService : NotificationListenerService() {
         val messages = extractMessagingStyleLines(extras)
 
         val payload = NotificationPayload(
-            packageName = sbn.packageName.orEmpty(),
+            packageName = packageName,
             title = title,
             extraBigText = bigText,
             extraMessages = messages,

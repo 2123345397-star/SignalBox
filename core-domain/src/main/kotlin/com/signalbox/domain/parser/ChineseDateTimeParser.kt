@@ -39,7 +39,7 @@ object ChineseDateTimeParser {
     )
 
     private val dayOnlyRegex = Regex(
-        """(?<!\d)(\d{1,2})\s*[号日](?:前|之前|截止|晚|上|下|中|\s|$)"""
+        """(?<!\d)(\d{1,2})\s*[号日](?=前|之前|截止|晚|上|下|中|\s|$)"""
     )
 
     private val clockColonRegex = Regex(
@@ -54,15 +54,26 @@ object ChineseDateTimeParser {
         """(凌晨|早上|明早|今早|早|上午|中午|下午|傍晚|晚上|今晚|明晚|晚)"""
     )
 
+    private val deadlineAfterCueRegex = Regex("""(?:截止|之前|前|提交|上交|交|DDL)""", RegexOption.IGNORE_CASE)
+    private val deadlineBeforeCueRegex = Regex("""(?:截止|截至|最晚|DDL)""", RegexOption.IGNORE_CASE)
+    private val clauseBreakChars = charArrayOf('，', ',', '。', '；', ';', '！', '!', '\n', '（', '(', '）', ')')
+
     fun parse(text: String, referenceTime: LocalDateTime = LocalDateTime.now()): ParsedDeadline? {
         if (text.isBlank()) return null
 
-        val dateMatch = findDate(text, referenceTime.toLocalDate()) ?: return null
-        val tailStart = dateMatch.endIndex
-        val tailWindow = text.substring(tailStart, minOf(text.length, tailStart + 18))
-        val localWindow = text.substring(maxOf(0, dateMatch.startIndex - 2), minOf(text.length, tailStart + 18))
+        val candidates = findAllDates(text, referenceTime.toLocalDate())
+        if (candidates.isEmpty()) return null
 
-        val timeMatch = findTime(tailWindow) ?: findPeriodFromDateToken(dateMatch.matchedText)
+        val chosenIdx = selectDateCandidateIndex(text, candidates)
+        val dateMatch = candidates[chosenIdx]
+        val tailStart = dateMatch.endIndex
+        val nextDateStart = candidates.getOrNull(chosenIdx + 1)?.startIndex ?: text.length
+        val tailEnd = minOf(text.length, nextDateStart, tailStart + 18)
+        val tailWindow = text.substring(tailStart, tailEnd)
+        val localWindow = text.substring(maxOf(0, dateMatch.startIndex - 2), tailEnd)
+
+        val defaultPeriod = impliedPeriodFromDateToken(dateMatch.matchedText)
+        val timeMatch = findTime(tailWindow, defaultPeriod) ?: findPeriodFromDateToken(dateMatch.matchedText)
         val finalDate = if (timeMatch?.rollToNextDay == true) dateMatch.date.plusDays(1) else dateMatch.date
         val finalTime = timeMatch?.time ?: LocalTime.of(23, 59)
         val isDefaulted = timeMatch == null || timeMatch.isPeriodDefault
@@ -95,28 +106,35 @@ object ChineseDateTimeParser {
         val rollToNextDay: Boolean = false
     )
 
-    private fun findDate(text: String, today: LocalDate): DateMatch? {
+    private fun findAllDates(text: String, today: LocalDate): List<DateMatch> {
+        val accepted = mutableListOf<DateMatch>()
+
+        fun addIfNonOverlapping(candidate: DateMatch) {
+            val overlaps = accepted.any { it.startIndex < candidate.endIndex && candidate.startIndex < it.endIndex }
+            if (!overlaps) accepted.add(candidate)
+        }
+
         // 1. 完整年月日
-        fullDateRegex.find(text)?.let { m ->
+        fullDateRegex.findAll(text).forEach { m ->
             val y = m.groupValues[1].toIntOrNull()
             val mo = m.groupValues[2].toIntOrNull()
             val d = m.groupValues[3].toIntOrNull()
             safeDate(y, mo, d)?.let {
-                return DateMatch(it, m.value, m.range.first, m.range.last + 1)
+                addIfNonOverlapping(DateMatch(it, m.value, m.range.first, m.range.last + 1))
             }
         }
 
         // 2. X月Y日/号
-        monthDayCnRegex.find(text)?.let { m ->
+        monthDayCnRegex.findAll(text).forEach { m ->
             val mo = m.groupValues[1].toIntOrNull()
             val d = m.groupValues[2].toIntOrNull()
             resolveMonthDay(today, mo, d)?.let {
-                return DateMatch(it, m.value, m.range.first, m.range.last + 1)
+                addIfNonOverlapping(DateMatch(it, m.value, m.range.first, m.range.last + 1))
             }
         }
 
         // 3. 相对日期（今天/明天/后天/大后天/今晚/明晚等）
-        relativeDayRegex.find(text)?.let { m ->
+        relativeDayRegex.findAll(text).forEach { m ->
             val offset = when (m.groupValues[1]) {
                 "今天", "今日", "本日", "今晚", "今早" -> 0L
                 "明天", "明晚", "明早" -> 1L
@@ -124,15 +142,15 @@ object ChineseDateTimeParser {
                 "大后天" -> 3L
                 else -> 0L
             }
-            return DateMatch(today.plusDays(offset), m.value, m.range.first, m.range.last + 1)
+            addIfNonOverlapping(DateMatch(today.plusDays(offset), m.value, m.range.first, m.range.last + 1))
         }
 
         // 4. 星期（本周五 / 下周一 / 周三）
-        weekdayRegex.find(text)?.let { m ->
+        weekdayRegex.findAll(text).forEach { m ->
             val prefix = m.groupValues[1]
-            val targetDow = parseDayOfWeek(m.groupValues[2]) ?: return@let
+            val targetDow = parseDayOfWeek(m.groupValues[2]) ?: return@forEach
             val resolved = resolveWeekday(today, prefix, targetDow)
-            return DateMatch(resolved, m.value, m.range.first, m.range.last + 1)
+            addIfNonOverlapping(DateMatch(resolved, m.value, m.range.first, m.range.last + 1))
         }
 
         // 5. 数字分隔月日（12.25 / 12/25 / 12-25）
@@ -141,13 +159,13 @@ object ChineseDateTimeParser {
             val d = m.groupValues[2].toIntOrNull()
             if (mo != null && mo in 1..12 && d != null && d in 1..31) {
                 resolveMonthDay(today, mo, d)?.let {
-                    return DateMatch(it, m.value, m.range.first, m.range.last + 1)
+                    addIfNonOverlapping(DateMatch(it, m.value, m.range.first, m.range.last + 1))
                 }
             }
         }
 
         // 6. 仅“25号前 / 25日前”
-        dayOnlyRegex.find(text)?.let { m ->
+        dayOnlyRegex.findAll(text).forEach { m ->
             val d = m.groupValues[1].toIntOrNull()
             if (d != null && d in 1..31) {
                 val thisMonth = safeDate(today.year, today.monthValue, d)
@@ -159,18 +177,65 @@ object ChineseDateTimeParser {
                     }
                 }
                 if (resolved != null) {
-                    return DateMatch(resolved, m.value, m.range.first, m.range.last + 1)
+                    addIfNonOverlapping(DateMatch(resolved, m.value, m.range.first, m.range.last + 1))
                 }
             }
         }
 
-        return null
+        return accepted.sortedBy { it.startIndex }
     }
 
-    private fun findTime(tailWindow: String): TimeMatch? {
+    private fun selectDateCandidateIndex(text: String, candidates: List<DateMatch>): Int {
+        if (candidates.size == 1) return 0
+
+        var bestDeadlineIdx = -1
+        var bestScore = 0
+        var prevMatchedAfterCue = false
+        for (i in candidates.indices) {
+            val current = candidates[i]
+            val prevEnd = if (i > 0) candidates[i - 1].endIndex else 0
+            val nextStart = if (i + 1 < candidates.size) candidates[i + 1].startIndex else text.length
+
+            val rawAfter = text.substring(current.endIndex, minOf(text.length, nextStart, current.endIndex + 18))
+            val afterClauseEnd = rawAfter.indexOfAny(clauseBreakChars).let { if (it >= 0) it else rawAfter.length }
+            val afterClause = rawAfter.substring(0, afterClauseEnd)
+
+            val betweenPrevAndCurrent = text.substring(prevEnd, current.startIndex)
+            val hasBreakSincePrev = i == 0 || betweenPrevAndCurrent.indexOfAny(clauseBreakChars) >= 0
+            val rawBefore = text.substring(maxOf(prevEnd, current.startIndex - 10), current.startIndex)
+            val beforeClauseStart = rawBefore.lastIndexOfAny(clauseBreakChars).let { if (it >= 0) it + 1 else 0 }
+            val beforeClause = rawBefore.substring(beforeClauseStart)
+
+            val matchedAfter = deadlineAfterCueRegex.containsMatchIn(afterClause)
+            val allowBeforeCue = hasBreakSincePrev || !prevMatchedAfterCue
+            val matchedBefore = allowBeforeCue && deadlineBeforeCueRegex.containsMatchIn(beforeClause)
+
+            val score = when {
+                matchedAfter -> 2
+                matchedBefore -> 1
+                else -> 0
+            }
+            if (score > 0 && score >= bestScore) {
+                bestScore = score
+                bestDeadlineIdx = i
+            }
+            prevMatchedAfterCue = matchedAfter
+        }
+
+        // 优先取紧邻截止语境的候选；若无明显截止语境，取最后一个日期候选以避免误取发布日期
+        return if (bestDeadlineIdx >= 0) bestDeadlineIdx else candidates.lastIndex
+    }
+
+    private fun impliedPeriodFromDateToken(dateToken: String): String = when {
+        dateToken.contains("晚") -> "晚"
+        dateToken.contains("早") -> "早"
+        else -> ""
+    }
+
+    private fun findTime(tailWindow: String, defaultPeriod: String = ""): TimeMatch? {
         // 1. 冒号时间：23:59 / 下午5:30 / 晚上8:00
         clockColonRegex.find(tailWindow)?.let { m ->
-            val period = m.groupValues[1]
+            val period = m.groupValues[1].ifBlank { defaultPeriod }
             val rawHour = m.groupValues[2].toIntOrNull() ?: return@let
             val minute = m.groupValues[3].toIntOrNull() ?: return@let
             if (minute in 0..59) {
@@ -186,7 +251,7 @@ object ChineseDateTimeParser {
 
         // 2. 中文时间：晚8点半 / 下午5点 / 23点59分
         clockCnRegex.find(tailWindow)?.let { m ->
-            val period = m.groupValues[1]
+            val period = m.groupValues[1].ifBlank { defaultPeriod }
             val rawHourToken = m.groupValues[2]
             val rawHour = rawHourToken.toIntOrNull() ?: TextNormalizer.parseSimpleChineseInt(rawHourToken) ?: return@let
             val halfOrMin = m.groupValues[3]

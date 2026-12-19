@@ -68,11 +68,12 @@ class SignalTextParser(
 
     fun parseNotification(payload: NotificationPayload): SignalItem? {
         val extraction = notificationExtractor.extract(payload)
-        if (!extraction.isRelevantSignal) return null
+        val source = extraction.source
+        if (!extraction.isRelevantSignal || source == null) return null
 
         val base = parseRawText(
             rawText = extraction.effectiveText,
-            source = extraction.source,
+            source = source,
             courseOrGroupHint = payload.title,
             referenceTime = payload.receivedAt
         )

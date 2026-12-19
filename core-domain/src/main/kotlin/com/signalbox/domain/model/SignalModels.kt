@@ -125,7 +125,7 @@ data class TruncationAssessment(
 )
 
 data class NotificationExtraction(
-    val source: SignalSource,
+    val source: SignalSource?,
     val effectiveText: String,
     val usedField: String,
     val isRelevantSignal: Boolean,

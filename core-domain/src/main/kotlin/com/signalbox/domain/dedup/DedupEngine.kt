@@ -158,8 +158,8 @@ class DedupEngine(
         val diffs = mutableListOf<FieldDiff>()
 
         if (existing.deadline != null && incoming.deadline != null) {
-            val hoursDiff = abs(ChronoUnit.HOURS.between(existing.deadline, incoming.deadline))
-            if (hoursDiff > deadlineConflictHoursThreshold) {
+            val minutesDiff = abs(ChronoUnit.MINUTES.between(existing.deadline, incoming.deadline))
+            if (minutesDiff > deadlineConflictHoursThreshold * 60L) {
                 diffs.add(
                     FieldDiff(
                         fieldName = "截止时间",
@@ -176,6 +176,12 @@ class DedupEngine(
             diffs.add(FieldDiff("提交方式", oldMethod, newMethod))
         }
 
+        val oldTarget = existing.submissionInfo.target?.trim().orEmpty()
+        val newTarget = incoming.submissionInfo.target?.trim().orEmpty()
+        if (oldTarget.isNotBlank() && newTarget.isNotBlank() && !oldTarget.equals(newTarget, ignoreCase = true)) {
+            diffs.add(FieldDiff("提交目标", oldTarget, newTarget))
+        }
+
         val oldNaming = existing.submissionInfo.namingTemplate?.trim().orEmpty()
         val newNaming = incoming.submissionInfo.namingTemplate?.trim().orEmpty()
         if (newNaming.isNotBlank() && oldNaming != newNaming && (oldNaming.isNotBlank() || incoming.rawContent.contains("补") || incoming.rawContent.contains("改为") || incoming.rawContent.contains("统一"))) {
@@ -186,19 +192,21 @@ class DedupEngine(
     }
 
     private fun buildMergedItem(existing: SignalItem, incoming: SignalItem): SignalItem {
-        val richerRaw = if (incoming.rawContent.length > existing.rawContent.length) {
-            incoming.rawContent
-        } else {
-            existing.rawContent
+        val preferredBodySource = when {
+            !existing.isTruncatedSuspected && incoming.isTruncatedSuspected -> existing
+            existing.isTruncatedSuspected && !incoming.isTruncatedSuspected -> incoming
+            incoming.rawContent.length > existing.rawContent.length -> incoming
+            else -> existing
         }
-        val mergedDeadline = existing.deadline ?: incoming.deadline
-        val mergedDeadlineText = existing.deadlineText ?: incoming.deadlineText
+        val fallbackBodySource = if (preferredBodySource === existing) incoming else existing
+        val mergedDeadline = preferredBodySource.deadline ?: fallbackBodySource.deadline
+        val mergedDeadlineText = preferredBodySource.deadlineText ?: fallbackBodySource.deadlineText
         val mergedSubmission = SubmissionInfo(
             method = existing.submissionInfo.method ?: incoming.submissionInfo.method,
             target = existing.submissionInfo.target ?: incoming.submissionInfo.target,
             namingTemplate = existing.submissionInfo.namingTemplate ?: incoming.submissionInfo.namingTemplate
         )
-        val mergedTruncated = existing.isTruncatedSuspected && incoming.isTruncatedSuspected && mergedDeadline == null
+        val mergedTruncated = preferredBodySource.isTruncatedSuspected
 
         return existing.copy(
             courseOrGroup = existing.courseOrGroup.ifBlank { incoming.courseOrGroup },
@@ -206,11 +214,11 @@ class DedupEngine(
             sources = existing.sources + incoming.sources,
             deadline = mergedDeadline,
             deadlineText = mergedDeadlineText,
-            rawContent = richerRaw,
+            rawContent = preferredBodySource.rawContent,
             summary = if (incoming.summary.length > existing.summary.length) incoming.summary else existing.summary,
             submissionInfo = mergedSubmission,
             isTruncatedSuspected = mergedTruncated,
-            truncationHint = if (mergedTruncated) existing.truncationHint ?: incoming.truncationHint else null,
+            truncationHint = if (mergedTruncated) preferredBodySource.truncationHint else null,
             updatedAt = maxOf(existing.updatedAt, incoming.updatedAt)
         )
     }
