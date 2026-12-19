@@ -3,6 +3,7 @@ package com.signalbox.app.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -25,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.signalbox.app.ui.theme.SignalBoxPalette
 import com.signalbox.domain.model.SignalItem
 import com.signalbox.domain.model.SignalStatus
 import com.signalbox.domain.model.UrgencyLevel
@@ -61,27 +64,30 @@ fun SignalCard(
 ) {
     val isCompleted = item.status == SignalStatus.COMPLETED
     val urgency = UrgencyAndConflictCalculator.classifyUrgency(item, now)
+    val isHighUrgency = !isCompleted && (urgency == UrgencyLevel.OVERDUE || urgency == UrgencyLevel.CRITICAL_24H)
 
     val containerColor = when {
-        isCompleted -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-        hasConflict -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
-        else -> MaterialTheme.colorScheme.surface
+        isCompleted -> SignalBoxPalette.CardMutedSurface
+        hasConflict -> Color(0xFFFFFAFB)
+        else -> SignalBoxPalette.CardSurface
     }
     val borderColor = when {
-        isCompleted -> MaterialTheme.colorScheme.outlineVariant
-        hasConflict -> MaterialTheme.colorScheme.error.copy(alpha = 0.7f)
-        urgency == UrgencyLevel.OVERDUE || urgency == UrgencyLevel.CRITICAL_24H ->
-            MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
-        else -> MaterialTheme.colorScheme.outlineVariant
+        isCompleted -> SignalBoxPalette.CardBorder.copy(alpha = 0.75f)
+        hasConflict -> MaterialTheme.colorScheme.error.copy(alpha = 0.42f)
+        isHighUrgency -> MaterialTheme.colorScheme.error.copy(alpha = 0.24f)
+        else -> SignalBoxPalette.CardBorder
     }
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = containerColor),
+        elevation = CardDefaults.cardElevation(
+            defaultElevation = if (isCompleted) 0.dp else 1.dp
+        ),
         border = BorderStroke(1.dp, borderColor)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 15.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -97,7 +103,7 @@ fun SignalCard(
                     Text(
                         text = groupLabel,
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = SignalBoxPalette.InkSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -105,8 +111,9 @@ fun SignalCard(
                         Text(
                             text = "· ${item.type.displayName}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
+                            color = SignalBoxPalette.InkMuted,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -119,7 +126,7 @@ fun SignalCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -127,8 +134,13 @@ fun SignalCard(
             ) {
                 Checkbox(
                     checked = isCompleted,
-                    onCheckedChange = { onToggleComplete() }
+                    onCheckedChange = { onToggleComplete() },
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = MaterialTheme.colorScheme.primary,
+                        uncheckedColor = SignalBoxPalette.InkMuted.copy(alpha = 0.6f)
+                    )
                 )
+                Spacer(modifier = Modifier.width(2.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = item.title,
@@ -136,34 +148,36 @@ fun SignalCard(
                         fontWeight = FontWeight.SemiBold,
                         textDecoration = if (isCompleted) TextDecoration.LineThrough else TextDecoration.None,
                         color = if (isCompleted) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            SignalBoxPalette.InkMuted
                         } else {
-                            MaterialTheme.colorScheme.onSurface
+                            SignalBoxPalette.InkPrimary
                         }
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
                     Text(
                         text = "截止：${formatSignalDeadline(item, now)}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (!isCompleted && (urgency == UrgencyLevel.OVERDUE || urgency == UrgencyLevel.CRITICAL_24H)) {
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = if (isHighUrgency) FontWeight.Medium else FontWeight.Normal,
+                        color = if (isHighUrgency) {
                             MaterialTheme.colorScheme.error
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            SignalBoxPalette.InkSecondary
                         }
                     )
                 }
             }
 
             if (!item.submissionInfo.isEmpty) {
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(12.dp),
+                    color = SignalBoxPalette.CardMutedSurface,
+                    border = BorderStroke(1.dp, SignalBoxPalette.CardBorder.copy(alpha = 0.7f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         val methodPart = buildList {
                             item.submissionInfo.method?.takeIf { it.isNotBlank() }?.let { add(it) }
@@ -173,14 +187,14 @@ fun SignalCard(
                             Text(
                                 text = "提交方式：$methodPart",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = SignalBoxPalette.InkSecondary
                             )
                         }
                         item.submissionInfo.namingTemplate?.takeIf { it.isNotBlank() }?.let { naming ->
                             Text(
                                 text = "命名要求：$naming",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = SignalBoxPalette.InkSecondary
                             )
                         }
                     }
@@ -188,47 +202,56 @@ fun SignalCard(
             }
 
             if (hasConflict && !isCompleted) {
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.82f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "⚠ 时间冲突：${conflictDescription ?: "与同日或 6 小时内其他 DDL 临近"}",
+                        text = "时间冲突 · ${conflictDescription ?: "与同日或 6 小时内其他 DDL 临近"}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
                 }
             }
 
             if (item.isTruncatedSuspected && !isCompleted) {
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "⚠ 疑似通知截断：${item.truncationHint ?: "建议回原群复制全文补全"}",
+                            text = "疑似截断 · ${item.truncationHint ?: "建议回原群复制全文补全"}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onTertiaryContainer,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(onClick = onFixTruncation) {
-                            Text("粘贴补全")
+                        TextButton(
+                            onClick = onFixTruncation,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "粘贴补全",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(6.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -239,16 +262,19 @@ fun SignalCard(
                 Text(
                     text = summaryText,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = SignalBoxPalette.InkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = onDelete) {
+                TextButton(
+                    onClick = onDelete,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                ) {
                     Text(
                         text = "删除",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = SignalBoxPalette.InkMuted
                     )
                 }
             }
@@ -287,8 +313,8 @@ private fun UrgencyPill(isCompleted: Boolean, urgency: UrgencyLevel) {
                 urgency.displayName
             )
             UrgencyLevel.UNSCHEDULED -> Triple(
-                MaterialTheme.colorScheme.surfaceVariant,
-                MaterialTheme.colorScheme.onSurfaceVariant,
+                SignalBoxPalette.CanvasBackground,
+                SignalBoxPalette.InkSecondary,
                 urgency.displayName
             )
         }
@@ -302,7 +328,7 @@ private fun SourceTagPill(label: String, isMultiSource: Boolean) {
     val bg = if (isMultiSource) {
         MaterialTheme.colorScheme.secondaryContainer
     } else {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
     }
     val fg = if (isMultiSource) {
         MaterialTheme.colorScheme.onSecondaryContainer
@@ -315,7 +341,7 @@ private fun SourceTagPill(label: String, isMultiSource: Boolean) {
 @Composable
 private fun TagPill(text: String, background: Color, foreground: Color) {
     Surface(
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(999.dp),
         color = background
     ) {
         Text(
@@ -323,7 +349,9 @@ private fun TagPill(text: String, background: Color, foreground: Color) {
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
             color = foreground,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
         )
     }
 }
