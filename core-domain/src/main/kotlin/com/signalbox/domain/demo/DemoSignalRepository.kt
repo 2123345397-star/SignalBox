@@ -14,8 +14,8 @@ import java.time.LocalDateTime
 object DemoSignalRepository {
 
     fun sampleSignals(referenceTime: LocalDateTime = LocalDateTime.now()): List<SignalItem> {
-        val d1 = referenceTime.plusHours(18).withMinute(59).withSecond(0).withNano(0)
-        val d2 = d1.minusHours(2) // 与 d1 同日撞车
+        val d1 = referenceTime.plusDays(1).withHour(23).withMinute(59).withSecond(0).withNano(0)
+        val d2 = referenceTime.plusDays(1).withHour(21).withMinute(59).withSecond(0).withNano(0) // 与 d1 同日撞车
         val d3 = referenceTime.plusDays(3).withHour(23).withMinute(59).withSecond(0).withNano(0)
         val d4 = referenceTime.plusDays(5).withHour(18).withMinute(0).withSecond(0).withNano(0)
 

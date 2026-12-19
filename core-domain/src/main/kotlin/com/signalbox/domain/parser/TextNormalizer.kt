@@ -10,7 +10,9 @@ object TextNormalizer {
 
     private val punctuationRegex = Regex("""[\p{Punct}\p{IsPunctuation}\s\-—_·•｜|]+""")
 
-    private val semesterPrefixRegex = Regex("""(20\d{2}\s*[-~—至]\s*20\d{2}|20\d{2})\s*(春|秋|上|下|第一学期|第二学期|学期)?""")
+    private val semesterPrefixRegex = Regex(
+        """(20\d{2}\s*[-~—至]\s*20\d{2}|20\d{2})\s*(?:学年度|学年|年)?\s*(?:第[一二12]学期|[春夏秋冬]季学期|[春夏秋冬]季|[上下]学期|[春夏秋冬上下]|学期)?"""
+    )
     private val classBracketRegex = Regex("""[（(][^）)]{1,16}(班|级|组|群|学院|专业)[^）)]*[）)]""")
     private val groupSuffixRegex = Regex("""(课程通知群|作业通知群|通知群|学习群|班级群|课程群|作业群|交流群|答疑群|实验群|官方群|大群|群)$""")
 

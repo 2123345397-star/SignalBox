@@ -7,6 +7,7 @@ import com.signalbox.domain.model.SignalType
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.time.LocalDateTime
@@ -59,7 +60,7 @@ class NotificationAndXiaoQParserTest {
         val atAllNoDeadline = NotificationPayload(
             packageName = "com.tencent.mobileqq",
             title = "计科2401班群",
-            extraText = "@全体成员 关于本学期综合测评材料提交的重要通知",
+            extraText = "@全体成员 请各位同学认真阅读本学期综合测评加分细则及评优推荐办法，如有疑问请联系辅导员",
             receivedAt = ref
         )
         val res = extractor.extract(atAllNoDeadline)
@@ -68,21 +69,73 @@ class NotificationAndXiaoQParserTest {
     }
 
     @Test
-    fun `ignores irrelevant casual chat notifications`() {
+    fun `ignores irrelevant casual chat even when group title contains signal keywords`() {
         val chatNoise = NotificationPayload(
             packageName = "com.tencent.mobileqq",
-            title = "宿舍开黑群",
+            title = "数据结构实验群",
             extraText = "今晚吃什么，食堂二楼麻辣香锅走起",
             receivedAt = ref
         )
         val res = extractor.extract(chatNoise)
         assertFalse(res.isRelevantSignal)
+
+        val homeworkGroupChat = NotificationPayload(
+            packageName = "com.tencent.mm",
+            title = "软件工程作业通知群",
+            extraText = "哈哈哈今天天气真不错",
+            receivedAt = ref
+        )
+        assertFalse(extractor.extract(homeworkGroupChat).isRelevantSignal)
     }
 
     @Test
-    fun `parses XiaoQ clipboard output into structured signals`() {
+    fun `captures notification when at-mention tag appears in title`() {
+        val atInTitleNoDeadline = NotificationPayload(
+            packageName = "com.tencent.mobileqq",
+            title = "[有人@我] 计科2401班群",
+            extraText = "请各位同学尽快查看群文件",
+            receivedAt = ref
+        )
+        val res = extractor.extract(atInTitleNoDeadline)
+        assertTrue(res.isRelevantSignal)
+        assertTrue(res.matchedKeywords.contains("[有人@我]"))
+        assertTrue(res.truncationAssessment.isSuspected)
+    }
+
+    @Test
+    fun `ignores unsupported notification packages without falling back to QQ`() {
+        val unknownPkg = NotificationPayload(
+            packageName = "com.example.shopping",
+            title = "促销提醒",
+            extraText = "@全体成员 作业实验明天23:59截止提交",
+            receivedAt = ref
+        )
+        val res = extractor.extract(unknownPkg)
+        assertFalse(res.isRelevantSignal)
+        assertNull(res.source)
+        assertNull(textParser.parseNotification(unknownPkg))
+        assertFalse(NotificationTextExtractor.isSupportedPackage("com.example.shopping"))
+        assertTrue(NotificationTextExtractor.isSupportedPackage("com.tencent.mobileqq"))
+        assertTrue(NotificationTextExtractor.isSupportedPackage("com.tencent.mm"))
+        assertTrue(NotificationTextExtractor.isSupportedPackage("com.chaoxing.mobile"))
+    }
+
+    @Test
+    fun `parses XiaoQ clipboard output and rejects markdown separators or plain 3-column text`() {
         assertTrue(XiaoQPromptTemplates.DEFAULT_3_DAY_PROMPT.contains(XiaoQPromptTemplates.PROTOCOL_HEADER))
         assertTrue(xiaoQParser.isLikelyXiaoQOutput(DemoSignalRepository.sampleXiaoQClipboardText))
+        assertFalse(xiaoQParser.isLikelyXiaoQOutput("|---|---|---|"))
+        assertFalse(xiaoQParser.isLikelyXiaoQOutput("| --- | --- | --- | --- |"))
+        assertFalse(xiaoQParser.isLikelyXiaoQOutput("苹果 | 香蕉 | 橘子"))
+        assertFalse(xiaoQParser.isLikelyXiaoQOutput("姓名 | 学号 | 班级 | 手机"))
+        assertTrue(xiaoQParser.isLikelyXiaoQOutput("数据结构实验三｜本周五23:59｜学习通"))
+        assertTrue(xiaoQParser.isLikelyXiaoQOutput("英语四级口语报名｜无｜教务系统"))
+        assertTrue(xiaoQParser.isLikelyXiaoQOutput("数据结构实验三｜待通知｜学习通｜学号-姓名-实验三"))
+
+        val tbdItems = xiaoQParser.parse("数据结构实验三｜待通知｜学习通｜学号-姓名-实验三", ref)
+        assertEquals(1, tbdItems.size)
+        assertNull(tbdItems[0].deadline)
+        assertNull(tbdItems[0].deadlineText)
 
         val items = xiaoQParser.parse(DemoSignalRepository.sampleXiaoQClipboardText, ref)
         assertEquals(3, items.size)

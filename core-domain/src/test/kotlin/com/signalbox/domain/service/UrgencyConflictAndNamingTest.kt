@@ -1,8 +1,11 @@
 package com.signalbox.domain.service
 
 import com.signalbox.domain.demo.DemoSignalRepository
+import com.signalbox.domain.model.SignalItem
+import com.signalbox.domain.model.SignalSource
 import com.signalbox.domain.model.UrgencyLevel
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.time.LocalDateTime
@@ -11,15 +14,74 @@ class UrgencyConflictAndNamingTest {
 
     private val ref = LocalDateTime.of(2026, 12, 16, 10, 0)
 
+    private fun makeItem(id: String, deadline: LocalDateTime) = SignalItem(
+        id = id,
+        title = "任务$id",
+        normalizedTitle = "任务$id",
+        primarySource = SignalSource.QQ,
+        deadline = deadline,
+        createdAt = ref,
+        updatedAt = ref
+    )
+
     @Test
-    fun `demo dataset sorts by urgency and detects same-day DDL conflict`() {
+    fun `demo dataset matches deadlineText timestamps, sorts by urgency and detects same-day DDL conflict`() {
         val demo = DemoSignalRepository.sampleSignals(ref)
+        val d1 = demo.first { it.id == "demo-1" }
+        val d2 = demo.first { it.id == "demo-2" }
+        assertEquals(LocalDateTime.of(2026, 12, 17, 23, 59), d1.deadline)
+        assertEquals(LocalDateTime.of(2026, 12, 17, 21, 59), d2.deadline)
+
         val sorted = UrgencyAndConflictCalculator.sortByUrgency(demo, ref)
-        assertEquals(UrgencyLevel.CRITICAL_24H, UrgencyAndConflictCalculator.classifyUrgency(sorted.first(), ref))
+        assertEquals("demo-2", sorted.first().id)
+        assertEquals(UrgencyLevel.SOON_72H, UrgencyAndConflictCalculator.classifyUrgency(sorted.first(), ref))
+
+        val lateNightRef = LocalDateTime.of(2026, 12, 16, 22, 30)
+        assertEquals(UrgencyLevel.CRITICAL_24H, UrgencyAndConflictCalculator.classifyUrgency(d2, lateNightRef))
 
         val conflicts = UrgencyAndConflictCalculator.detectConflicts(demo)
         assertEquals(1, conflicts.size)
         assertTrue(conflicts.first().signalIds.containsAll(listOf("demo-1", "demo-2")))
+    }
+
+    @Test
+    fun `classifyUrgency uses exact boundaries without hour truncation`() {
+        val exact24h = makeItem("u-24", ref.plusHours(24))
+        val over24h = makeItem("u-2459", ref.plusHours(24).plusMinutes(59))
+        val exact72h = makeItem("u-72", ref.plusHours(72))
+        val over72h = makeItem("u-7201", ref.plusHours(72).plusMinutes(1))
+
+        assertEquals(UrgencyLevel.CRITICAL_24H, UrgencyAndConflictCalculator.classifyUrgency(exact24h, ref))
+        assertEquals(UrgencyLevel.SOON_72H, UrgencyAndConflictCalculator.classifyUrgency(over24h, ref))
+        assertEquals(UrgencyLevel.SOON_72H, UrgencyAndConflictCalculator.classifyUrgency(exact72h, ref))
+        assertEquals(UrgencyLevel.UPCOMING, UrgencyAndConflictCalculator.classifyUrgency(over72h, ref))
+    }
+
+    @Test
+    fun `detectConflicts catches cross-midnight 6h window and avoids 6h59m false positive`() {
+        val crossMidnight = listOf(
+            makeItem("cm-1", LocalDateTime.of(2026, 12, 18, 23, 0)),
+            makeItem("cm-2", LocalDateTime.of(2026, 12, 19, 1, 0))
+        )
+        val crossConflicts = UrgencyAndConflictCalculator.detectConflicts(crossMidnight)
+        assertEquals(1, crossConflicts.size)
+        assertEquals(listOf("cm-1", "cm-2"), crossConflicts.first().signalIds)
+        assertEquals(2L, crossConflicts.first().windowHours)
+
+        val outsideCrossMidnight = listOf(
+            makeItem("out-1", LocalDateTime.of(2026, 12, 18, 23, 0)),
+            makeItem("out-2", LocalDateTime.of(2026, 12, 19, 5, 59))
+        )
+        assertTrue(UrgencyAndConflictCalculator.detectConflicts(outsideCrossMidnight).isEmpty())
+
+        val sameDayOver6h = listOf(
+            makeItem("sd-1", LocalDateTime.of(2026, 12, 18, 10, 0)),
+            makeItem("sd-2", LocalDateTime.of(2026, 12, 18, 16, 59))
+        )
+        val sameDayConflicts = UrgencyAndConflictCalculator.detectConflicts(sameDayOver6h)
+        assertEquals(1, sameDayConflicts.size)
+        assertFalse(sameDayConflicts.first().description.contains("高密撞车"))
+        assertEquals(7L, sameDayConflicts.first().windowHours)
     }
 
     @Test

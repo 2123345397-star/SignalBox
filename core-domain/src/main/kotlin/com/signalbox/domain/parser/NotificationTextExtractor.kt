@@ -12,6 +12,16 @@ import com.signalbox.domain.model.TruncationAssessment
 class NotificationTextExtractor {
 
     companion object {
+        val SUPPORTED_PACKAGES: Set<String> = setOf(
+            "com.tencent.mobileqq",
+            "com.tencent.tim",
+            "com.tencent.qqlite",
+            "com.tencent.mm",
+            "com.chaoxing.mobile"
+        )
+
+        fun isSupportedPackage(packageName: String): Boolean = packageName in SUPPORTED_PACKAGES
+
         val AT_MENTION_KEYWORDS = listOf("@全体成员", "@所有人", "@我", "[有人@我]")
 
         val SIGNAL_KEYWORDS = listOf(
@@ -24,7 +34,14 @@ class NotificationTextExtractor {
     }
 
     fun extract(payload: NotificationPayload): NotificationExtraction {
-        val source = resolveSource(payload.packageName)
+        val source = resolveSource(payload.packageName) ?: return NotificationExtraction(
+            source = null,
+            effectiveText = "",
+            usedField = "NONE",
+            isRelevantSignal = false,
+            matchedKeywords = emptyList(),
+            truncationAssessment = TruncationAssessment(isSuspected = false)
+        )
 
         val (effectiveText, usedField) = when {
             !payload.extraBigText.isNullOrBlank() -> payload.extraBigText.trim() to "EXTRA_BIG_TEXT"
@@ -35,12 +52,10 @@ class NotificationTextExtractor {
             else -> "" to "NONE"
         }
 
-        val fullTextForCheck = listOf(payload.title, effectiveText)
-            .filter { it.isNotBlank() }
-            .joinToString("\n")
-
-        val matchedAt = AT_MENTION_KEYWORDS.filter { fullTextForCheck.contains(it, ignoreCase = true) }
-        val matchedSignal = SIGNAL_KEYWORDS.filter { fullTextForCheck.contains(it, ignoreCase = true) }
+        // @提及标记可能出现在标题（如“[有人@我] 计科2401班群”），业务关键词仅在正文匹配以防群名误触闲聊
+        val combinedText = "${payload.title}\n$effectiveText"
+        val matchedAt = AT_MENTION_KEYWORDS.filter { combinedText.contains(it, ignoreCase = true) }
+        val matchedSignal = SIGNAL_KEYWORDS.filter { effectiveText.contains(it, ignoreCase = true) }
         val allMatched = (matchedAt + matchedSignal).distinct()
 
         val isRelevant = matchedAt.isNotEmpty() || matchedSignal.isNotEmpty()
@@ -105,10 +120,10 @@ class NotificationTextExtractor {
         return TruncationAssessment(isSuspected = false)
     }
 
-    private fun resolveSource(packageName: String): SignalSource = when (packageName) {
+    private fun resolveSource(packageName: String): SignalSource? = when (packageName) {
         "com.tencent.mobileqq", "com.tencent.tim", "com.tencent.qqlite" -> SignalSource.QQ
         "com.tencent.mm" -> SignalSource.WECHAT
         "com.chaoxing.mobile" -> SignalSource.XUEXITONG
-        else -> SignalSource.QQ
+        else -> null
     }
 }

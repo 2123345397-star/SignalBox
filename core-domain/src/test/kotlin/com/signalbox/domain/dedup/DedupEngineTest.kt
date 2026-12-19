@@ -6,7 +6,9 @@ import com.signalbox.domain.model.SignalSource
 import com.signalbox.domain.model.SubmissionInfo
 import com.signalbox.domain.parser.TextNormalizer
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.time.LocalDateTime
@@ -23,8 +25,12 @@ class DedupEngineTest {
         source: SignalSource,
         deadline: LocalDateTime?,
         raw: String,
+        deadlineText: String? = null,
         method: String? = null,
-        naming: String? = null
+        target: String? = null,
+        naming: String? = null,
+        isTruncatedSuspected: Boolean = false,
+        truncationHint: String? = null
     ): SignalItem {
         val normTitle = TextNormalizer.normalizeTitle(title)
         val normCourse = TextNormalizer.normalizeCourseOrGroup(course)
@@ -37,8 +43,11 @@ class DedupEngineTest {
             primarySource = source,
             sources = setOf(source),
             deadline = deadline,
+            deadlineText = deadlineText,
             rawContent = raw,
-            submissionInfo = SubmissionInfo(method = method, namingTemplate = naming),
+            submissionInfo = SubmissionInfo(method = method, target = target, namingTemplate = naming),
+            isTruncatedSuspected = isTruncatedSuspected,
+            truncationHint = truncationHint,
             fingerprint = TextNormalizer.buildFingerprint(normTitle, normCourse, deadline),
             createdAt = ref,
             updatedAt = ref
@@ -54,6 +63,7 @@ class DedupEngineTest {
             source = SignalSource.XUEXITONG,
             deadline = LocalDateTime.of(2026, 12, 18, 23, 59),
             raw = "数据结构实验三",
+            deadlineText = "12月18日23:59",
             method = "学习通"
         )
         val fromQq = makeSignal(
@@ -63,6 +73,7 @@ class DedupEngineTest {
             source = SignalSource.QQ,
             deadline = LocalDateTime.of(2026, 12, 18, 23, 0),
             raw = "@全体成员 请大家把数据结构实验报告3在周五晚23:00前交到学习通，附运行截图和源码。",
+            deadlineText = "周五晚23:00",
             method = "学习通",
             naming = "学号-姓名-实验3"
         )
@@ -73,7 +84,24 @@ class DedupEngineTest {
         val merged = result.mergedItem!!
         assertEquals(setOf(SignalSource.XUEXITONG, SignalSource.QQ), merged.sources)
         assertTrue(merged.rawContent.contains("附运行截图和源码"))
+        assertEquals(LocalDateTime.of(2026, 12, 18, 23, 0), merged.deadline)
+        assertEquals("周五晚23:00", merged.deadlineText)
         assertEquals("学号-姓名-实验3", merged.submissionInfo.namingTemplate)
+
+        // 当首选正文侧缺少截止时间时，回退到另一侧的截止时间
+        val richerNoDeadline = makeSignal(
+            id = "q-1b",
+            title = "【作业】数据结构实验报告3",
+            course = "2026秋数据结构通知群",
+            source = SignalSource.QQ,
+            deadline = null,
+            raw = "@全体成员 请大家把数据结构实验报告3交到学习通，附运行截图、源码和说明文档。",
+            method = "学习通"
+        )
+        val fallbackMerged = engine.evaluate(richerNoDeadline, listOf(fromXuexitong)).mergedItem!!
+        assertEquals(richerNoDeadline.rawContent, fallbackMerged.rawContent)
+        assertEquals(LocalDateTime.of(2026, 12, 18, 23, 59), fallbackMerged.deadline)
+        assertEquals("12月18日23:59", fallbackMerged.deadlineText)
     }
 
     @Test
@@ -148,5 +176,123 @@ class DedupEngineTest {
 
         val result = engine.evaluate(lab3, listOf(lab2))
         assertEquals(DedupDecision.KEEP_SEPARATE, result.decision)
+
+        val dsLab3 = makeSignal(
+            id = "ds-3",
+            title = "实验三",
+            course = "2026秋季学期数据结构群",
+            source = SignalSource.XUEXITONG,
+            deadline = LocalDateTime.of(2026, 12, 18, 23, 59),
+            raw = "数据结构实验三"
+        )
+        val osLab3 = makeSignal(
+            id = "os-3",
+            title = "实验三",
+            course = "2026春季学期操作系统课程群",
+            source = SignalSource.QQ,
+            deadline = LocalDateTime.of(2026, 12, 18, 23, 59),
+            raw = "操作系统实验三"
+        )
+        assertEquals("数据结构", dsLab3.normalizedCourse)
+        assertEquals("操作系统", osLab3.normalizedCourse)
+        assertEquals("数据结构", TextNormalizer.normalizeCourseOrGroup("2026-2027学年第一学期数据结构通知群"))
+        assertEquals("数据结构", TextNormalizer.normalizeCourseOrGroup("2026年秋季学期数据结构群"))
+        assertEquals(DedupDecision.KEEP_SEPARATE, engine.evaluate(osLab3, listOf(dsLab3)).decision)
+    }
+
+    @Test
+    fun `SUSPECTED_UPDATE detects 2h59m deadline delta and submission target email change`() {
+        val existing = makeSignal(
+            id = "u-1",
+            title = "软件工程第4次作业",
+            course = "软件工程",
+            source = SignalSource.QQ,
+            deadline = LocalDateTime.of(2026, 12, 18, 23, 59),
+            raw = "软件工程第4次作业 12月18日23:59前发邮箱 old_ta@hbuas.edu.cn",
+            method = "邮箱",
+            target = "old_ta@hbuas.edu.cn"
+        )
+        val earlierDeadline = makeSignal(
+            id = "u-2",
+            title = "软件工程第4次作业",
+            course = "软件工程通知群",
+            source = SignalSource.WECHAT,
+            deadline = LocalDateTime.of(2026, 12, 18, 21, 0), // 相差 2h59m = 179m > 120m
+            raw = "软件工程第4次作业提前到12月18日21:00截止",
+            method = "邮箱",
+            target = "old_ta@hbuas.edu.cn"
+        )
+        val deadlineResult = engine.evaluate(earlierDeadline, listOf(existing))
+        assertEquals(DedupDecision.SUSPECTED_UPDATE, deadlineResult.decision)
+        assertTrue(deadlineResult.diffs.any { it.fieldName == "截止时间" })
+
+        val changedEmail = makeSignal(
+            id = "u-3",
+            title = "软件工程第4次作业",
+            course = "软件工程通知群",
+            source = SignalSource.WECHAT,
+            deadline = LocalDateTime.of(2026, 12, 18, 23, 59),
+            raw = "软件工程第4次作业改发邮箱 new_ta@hbuas.edu.cn",
+            method = "邮箱",
+            target = "new_ta@hbuas.edu.cn"
+        )
+        val emailResult = engine.evaluate(changedEmail, listOf(existing))
+        assertEquals(DedupDecision.SUSPECTED_UPDATE, emailResult.decision)
+        assertTrue(emailResult.diffs.any { it.fieldName == "提交目标" && it.oldValue == "old_ta@hbuas.edu.cn" && it.newValue == "new_ta@hbuas.edu.cn" })
+        assertEquals("new_ta@hbuas.edu.cn", emailResult.mergedItem!!.submissionInfo.target)
+    }
+
+    @Test
+    fun `AUTO_MERGE prefers non-truncated raw body and preserves truncation state consistently`() {
+        val completeShort = makeSignal(
+            id = "t-1",
+            title = "数据结构实验三",
+            course = "数据结构",
+            source = SignalSource.XUEXITONG,
+            deadline = LocalDateTime.of(2026, 12, 18, 23, 59),
+            raw = "数据结构实验三完整正文",
+            isTruncatedSuspected = false
+        )
+        val truncatedLong = makeSignal(
+            id = "t-2",
+            title = "数据结构实验三",
+            course = "数据结构群",
+            source = SignalSource.QQ,
+            deadline = LocalDateTime.of(2026, 12, 18, 23, 59),
+            raw = "@全体成员 这是一条更长但是末尾被系统折叠截断的数据结构实验三群通知预览内容...",
+            isTruncatedSuspected = true,
+            truncationHint = "建议复制全文"
+        )
+
+        val mergedWithComplete = engine.evaluate(truncatedLong, listOf(completeShort)).mergedItem!!
+        assertEquals(completeShort.rawContent, mergedWithComplete.rawContent)
+        assertFalse(mergedWithComplete.isTruncatedSuspected)
+        assertNull(mergedWithComplete.truncationHint)
+
+        val truncatedA = makeSignal(
+            id = "t-3",
+            title = "操作系统实验一",
+            course = "操作系统",
+            source = SignalSource.QQ,
+            deadline = LocalDateTime.of(2026, 12, 18, 23, 59),
+            raw = "操作系统实验一12月18日截止...",
+            isTruncatedSuspected = true,
+            truncationHint = "提示A"
+        )
+        val truncatedB = makeSignal(
+            id = "t-4",
+            title = "操作系统实验一",
+            course = "操作系统群",
+            source = SignalSource.WECHAT,
+            deadline = LocalDateTime.of(2026, 12, 18, 23, 59),
+            raw = "@全体成员 操作系统实验一12月18日23:59截止，请按要求附实验截图和代码说明...",
+            isTruncatedSuspected = true,
+            truncationHint = "提示B"
+        )
+
+        val mergedBothTruncated = engine.evaluate(truncatedB, listOf(truncatedA)).mergedItem!!
+        assertEquals(truncatedB.rawContent, mergedBothTruncated.rawContent)
+        assertTrue(mergedBothTruncated.isTruncatedSuspected)
+        assertEquals("提示B", mergedBothTruncated.truncationHint)
     }
 }

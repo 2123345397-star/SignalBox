@@ -14,11 +14,10 @@ object UrgencyAndConflictCalculator {
 
     fun classifyUrgency(item: SignalItem, now: LocalDateTime): UrgencyLevel {
         val deadline = item.deadline ?: return UrgencyLevel.UNSCHEDULED
-        val hoursLeft = ChronoUnit.HOURS.between(now, deadline)
         return when {
             deadline.isBefore(now) -> UrgencyLevel.OVERDUE
-            hoursLeft <= 24L -> UrgencyLevel.CRITICAL_24H
-            hoursLeft <= 72L -> UrgencyLevel.SOON_72H
+            !deadline.isAfter(now.plusHours(24)) -> UrgencyLevel.CRITICAL_24H
+            !deadline.isAfter(now.plusHours(72)) -> UrgencyLevel.SOON_72H
             else -> UrgencyLevel.UPCOMING
         }
     }
@@ -63,28 +62,75 @@ object UrgencyAndConflictCalculator {
         if (pendingWithDeadline.size < 2) return emptyList()
 
         val conflicts = mutableListOf<DeadlineConflict>()
+        val emittedGroups = mutableSetOf<Set<String>>()
         val byDate = pendingWithDeadline.groupBy { it.deadline!!.toLocalDate() }
 
         for ((date, dayItems) in byDate) {
             if (dayItems.size >= 2) {
                 val minTime = dayItems.first().deadline!!
                 val maxTime = dayItems.last().deadline!!
-                val spanHours = ChronoUnit.HOURS.between(minTime, maxTime)
-                val label = if (spanHours <= conflictWindowHours) {
+                val withinWindow = !maxTime.isAfter(minTime.plusHours(conflictWindowHours))
+                val spanHours = ceilHours(minTime, maxTime)
+                val label = if (withinWindow) {
                     "同日高密撞车（${spanHours}小时内有 ${dayItems.size} 项 DDL）"
                 } else {
                     "同日多任务（当天共有 ${dayItems.size} 项 DDL）"
                 }
+                val ids = dayItems.map { it.id }
+                emittedGroups.add(ids.toSet())
                 conflicts.add(
                     DeadlineConflict(
                         date = date,
-                        signalIds = dayItems.map { it.id },
+                        signalIds = ids,
                         windowHours = spanHours,
                         description = label
                     )
                 )
             }
         }
+
+        // 跨午夜近时段（滑动窗口）撞车检测，仅输出极大跨日窗口且不重复
+        var right = 0
+        var lastWindowEnd = -1
+        for (left in pendingWithDeadline.indices) {
+            if (right < left) right = left
+            val windowEndLimit = pendingWithDeadline[left].deadline!!.plusHours(conflictWindowHours)
+            while (
+                right + 1 < pendingWithDeadline.size &&
+                !pendingWithDeadline[right + 1].deadline!!.isAfter(windowEndLimit)
+            ) {
+                right++
+            }
+            if (right > left && right > lastWindowEnd) {
+                val windowItems = pendingWithDeadline.subList(left, right + 1)
+                val firstDate = windowItems.first().deadline!!.toLocalDate()
+                val lastDate = windowItems.last().deadline!!.toLocalDate()
+                if (firstDate != lastDate) {
+                    val ids = windowItems.map { it.id }
+                    if (emittedGroups.add(ids.toSet())) {
+                        val spanHours = ceilHours(
+                            windowItems.first().deadline!!,
+                            windowItems.last().deadline!!
+                        )
+                        conflicts.add(
+                            DeadlineConflict(
+                                date = firstDate,
+                                signalIds = ids,
+                                windowHours = spanHours,
+                                description = "跨日高密撞车（${spanHours}小时内有 ${windowItems.size} 项 DDL）"
+                            )
+                        )
+                    }
+                }
+                lastWindowEnd = right
+            }
+        }
+
         return conflicts
+    }
+
+    private fun ceilHours(start: LocalDateTime, end: LocalDateTime): Long {
+        val seconds = ChronoUnit.SECONDS.between(start, end)
+        return if (seconds <= 0L) 0L else (seconds + 3599L) / 3600L
     }
 }
