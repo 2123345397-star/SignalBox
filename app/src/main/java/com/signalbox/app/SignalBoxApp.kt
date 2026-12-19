@@ -6,6 +6,7 @@ import com.signalbox.app.data.repository.SignalRepository
 import com.signalbox.app.data.xuexitong.XuexitongCookieStore
 import com.signalbox.app.data.xuexitong.XuexitongSyncClient
 import com.signalbox.app.data.xuexitong.XuexitongSyncWorker
+import com.signalbox.app.service.NotificationAlertHelper
 
 class SignalBoxApp : Application() {
 
@@ -34,6 +35,7 @@ class SignalBoxApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        NotificationAlertHelper.ensureChannels(applicationContext)
         if (xuexitongCookieStore.hasValidSession()) {
             XuexitongSyncWorker.schedulePeriodic(applicationContext)
         }

@@ -82,6 +82,7 @@ data class SignalBoxUiState(
     val isXuexitongConnected: Boolean = false,
     val isSyncingXuexitong: Boolean = false,
     val xuexitongLastSyncMillis: Long? = null,
+    val hasLoadedInitialData: Boolean = false,
     val feedbackMessage: String? = null
 ) {
     val totalPendingReviewCount: Int
@@ -177,6 +178,7 @@ class SignalBoxViewModel(
             isXuexitongConnected = sessionState.isConnected,
             isSyncingXuexitong = ctrl.isSyncingXuexitong,
             xuexitongLastSyncMillis = sessionState.lastSyncMillis,
+            hasLoadedInitialData = true,
             feedbackMessage = ctrl.feedbackMessage
         )
     }.stateIn(
