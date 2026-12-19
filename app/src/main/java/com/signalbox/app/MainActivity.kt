@@ -26,6 +26,7 @@ class MainActivity : ComponentActivity() {
             SignalBoxViewModel.factory(
                 repository = app.repository,
                 xuexitongCookieStore = app.xuexitongCookieStore,
+                assignmentNamingStore = app.assignmentNamingStore,
                 xuexitongSyncClient = app.xuexitongSyncClient,
                 scheduleXuexitongSync = { XuexitongSyncWorker.schedulePeriodic(app.applicationContext) },
                 cancelXuexitongSync = { XuexitongSyncWorker.cancel(app.applicationContext) }

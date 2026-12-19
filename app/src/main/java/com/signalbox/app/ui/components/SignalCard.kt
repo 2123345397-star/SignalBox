@@ -66,6 +66,7 @@ fun SignalCard(
     onDelete: () -> Unit,
     onFixTruncation: () -> Unit,
     onConfigureReminders: () -> Unit = {},
+    onOpenNamingTool: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isCompleted = item.status == SignalStatus.COMPLETED
@@ -276,56 +277,72 @@ fun SignalCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val summaryText = item.summary.takeIf { it.isNotBlank() } ?: item.rawContent.take(60)
+            val summaryText = (item.summary.takeIf { it.isNotBlank() } ?: item.rawContent.take(60)).trim()
+            if (summaryText.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = summaryText,
                     style = MaterialTheme.typography.bodySmall,
                     color = SignalBoxPalette.InkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth()
                 )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = onOpenNamingTool,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                 ) {
-                    val reminderLabel = when {
-                        isReminderMuted -> "已静音"
-                        upcomingReminderCount > 0 -> "提醒 · $upcomingReminderCount"
-                        else -> "提醒"
-                    }
-                    TextButton(
-                        onClick = onConfigureReminders,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = reminderLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = if (!isCompleted && upcomingReminderCount > 0) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                SignalBoxPalette.InkMuted
-                            }
-                        )
-                    }
-                    TextButton(
-                        onClick = onDelete,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = "删除",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = SignalBoxPalette.InkMuted
-                        )
-                    }
+                    Text(
+                        text = "命名",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                val reminderLabel = when {
+                    isReminderMuted -> "已静音"
+                    upcomingReminderCount > 0 -> "提醒 · $upcomingReminderCount"
+                    else -> "提醒"
+                }
+                TextButton(
+                    onClick = onConfigureReminders,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = reminderLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = if (!isCompleted && upcomingReminderCount > 0) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            SignalBoxPalette.InkMuted
+                        },
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                TextButton(
+                    onClick = onDelete,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "删除",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = SignalBoxPalette.InkMuted,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }

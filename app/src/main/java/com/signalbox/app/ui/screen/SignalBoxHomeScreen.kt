@@ -59,10 +59,12 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.signalbox.app.data.local.AssignmentNamingProfile
 import com.signalbox.app.service.NotificationAlertHelper
 import com.signalbox.app.service.NotificationLaunchAction
 import com.signalbox.app.ui.SignalBoxViewModel
 import com.signalbox.app.ui.SourceFilter
+import com.signalbox.app.ui.components.AssignmentNamingDialog
 import com.signalbox.app.ui.components.BentoCard
 import com.signalbox.app.ui.components.ImportSignalSheet
 import com.signalbox.app.ui.components.MeshGradientHeroCard
@@ -116,11 +118,18 @@ fun SignalBoxHomeScreen(
     var showPendingMergeSheet by remember { mutableStateOf(false) }
     var showNotificationSetupDialog by remember { mutableStateOf(false) }
     var reminderConfigTargetId by remember { mutableStateOf<String?>(null) }
+    var showNamingDialog by remember { mutableStateOf(false) }
+    var namingTargetSignalId by remember { mutableStateOf<String?>(null) }
     var pendingOpenSuspectedUpdates by remember { mutableStateOf(false) }
     var guardStatus by remember { mutableStateOf(NotificationPermissionHelper.readStatus(context)) }
 
     val reminderConfigTarget = remember(reminderConfigTargetId, uiState.allSignals) {
         reminderConfigTargetId?.let { targetId ->
+            uiState.allSignals.firstOrNull { it.id == targetId }
+        }
+    }
+    val namingTargetSignal = remember(namingTargetSignalId, uiState.allSignals) {
+        namingTargetSignalId?.let { targetId ->
             uiState.allSignals.firstOrNull { it.id == targetId }
         }
     }
@@ -197,6 +206,8 @@ fun SignalBoxHomeScreen(
         showPendingMergeSheet = false
         showNotificationSetupDialog = false
         reminderConfigTargetId = null
+        showNamingDialog = false
+        namingTargetSignalId = null
         pendingOpenSuspectedUpdates = false
 
         when (launchAction.action) {
@@ -354,6 +365,17 @@ fun SignalBoxHomeScreen(
                 )
             }
 
+            item(key = "assignment-naming-entry") {
+                AssignmentNamingEntryStrip(
+                    profile = uiState.namingProfile,
+                    onOpenTool = {
+                        namingTargetSignalId = null
+                        showNamingDialog = true
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+
             item(key = "source-filter-row") {
                 SourceFilterStrip(
                     selectedFilter = uiState.selectedFilter,
@@ -416,6 +438,10 @@ fun SignalBoxHomeScreen(
                             },
                             onConfigureReminders = {
                                 reminderConfigTargetId = item.id
+                            },
+                            onOpenNamingTool = {
+                                namingTargetSignalId = item.id
+                                showNamingDialog = true
                             }
                         )
                     }
@@ -536,6 +562,33 @@ fun SignalBoxHomeScreen(
                 )
             },
             onDismiss = { reminderConfigTargetId = null }
+        )
+    }
+
+    if (showNamingDialog) {
+        AssignmentNamingDialog(
+            profile = uiState.namingProfile,
+            initialSignal = namingTargetSignal,
+            availableSignals = uiState.allSignals,
+            onSaveProfile = { updatedProfile ->
+                viewModel.saveAssignmentNamingProfile(updatedProfile)
+            },
+            onCopyFileName = { fileName ->
+                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                val copied = clipboard != null && runCatching {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("规范作业文件名", fileName))
+                }.isSuccess
+                if (copied) {
+                    viewModel.showFeedback("已复制文件名：$fileName")
+                } else {
+                    viewModel.showFeedback("复制失败，系统剪贴板暂不可用")
+                }
+                copied
+            },
+            onDismiss = {
+                showNamingDialog = false
+                namingTargetSignalId = null
+            }
         )
     }
 }
@@ -1325,6 +1378,81 @@ private fun NotificationGuardStatusStrip(
             }
         }
     }
+}
+
+@Composable
+private fun AssignmentNamingEntryStrip(
+    profile: AssignmentNamingProfile,
+    onOpenTool: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val readableTemplate = formatReadableTemplate(profile.defaultTemplate)
+    val summaryLine = if (profile.isConfigured) {
+        val identity = listOf(profile.studentId, profile.studentName)
+            .filter { it.isNotBlank() }
+            .joinToString(" · ")
+        "$identity · $readableTemplate"
+    } else {
+        "默认模板 $readableTemplate · 未配置学号"
+    }
+
+    BentoCard(
+        modifier = modifier.fillMaxWidth(),
+        cornerRadius = 20.dp,
+        onClick = onOpenTool
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 13.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "作业规范命名",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SignalBoxPalette.InkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = summaryLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SignalBoxPalette.InkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = SignalBoxPalette.InkPrimary
+            ) {
+                Text(
+                    text = "打开工具",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun formatReadableTemplate(template: String): String {
+    return template
+        .replace("{studentId}", "学号")
+        .replace("{name}", "姓名")
+        .replace("{title}", "作业名")
+        .replace("{course}", "课程")
+        .replace("{class}", "班级")
 }
 
 private fun resolveImportSource(sourceName: String): SignalSource? {

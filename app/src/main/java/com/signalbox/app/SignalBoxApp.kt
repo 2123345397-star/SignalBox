@@ -1,6 +1,7 @@
 package com.signalbox.app
 
 import android.app.Application
+import com.signalbox.app.data.local.AssignmentNamingStore
 import com.signalbox.app.data.local.SignalBoxDatabase
 import com.signalbox.app.data.repository.SignalRepository
 import com.signalbox.app.data.xuexitong.XuexitongCookieStore
@@ -44,6 +45,10 @@ class SignalBoxApp : Application() {
 
     val xuexitongSyncClient: XuexitongSyncClient by lazy {
         XuexitongSyncClient()
+    }
+
+    val assignmentNamingStore: AssignmentNamingStore by lazy {
+        AssignmentNamingStore(applicationContext)
     }
 
     override fun onCreate() {

@@ -104,4 +104,195 @@ class UrgencyConflictAndNamingTest {
         )
         assertEquals("20240101-张三-数据结构_实验三_二叉树.docx", formatted)
     }
+
+    @Test
+    fun `returns empty string when sanitized base name is empty even with extension`() {
+        assertEquals(
+            "",
+            AssignmentFileNameFormatter.format(
+                studentId = "",
+                studentName = "   ",
+                assignmentTitle = "",
+                extension = ".pdf"
+            )
+        )
+        assertEquals(
+            "",
+            AssignmentFileNameFormatter.format(
+                studentId = "",
+                studentName = "",
+                assignmentTitle = "/*?:<>|",
+                extension = "docx"
+            )
+        )
+        assertEquals(
+            "",
+            AssignmentFileNameFormatter.format(
+                studentId = "",
+                studentName = "",
+                assignmentTitle = "",
+                template = "{studentId}+{name}+{title}",
+                extension = ".zip"
+            )
+        )
+    }
+
+    @Test
+    fun `sanitizes illegal characters and leading dots in extension`() {
+        assertEquals(
+            "20240101-张三-实验报告.pdf",
+            AssignmentFileNameFormatter.format(
+                studentId = "20240101",
+                studentName = "张三",
+                assignmentTitle = "实验报告",
+                extension = "..p/d*f?: "
+            )
+        )
+        assertEquals(
+            "20240101-张三-实验报告",
+            AssignmentFileNameFormatter.format(
+                studentId = "20240101",
+                studentName = "张三",
+                assignmentTitle = "实验报告",
+                extension = ".../*?"
+            )
+        )
+        assertEquals(
+            "20240101-张三-C++实验.docx",
+            AssignmentFileNameFormatter.format(
+                studentId = "20240101",
+                studentName = "张三",
+                assignmentTitle = "C++实验",
+                extension = " .d o c x "
+            )
+        )
+    }
+
+    @Test
+    fun `resolveTemplate parses chinese and english teacher naming hints while preserving separators`() {
+        assertEquals(
+            "{studentId}+{name}+{title}",
+            AssignmentFileNameFormatter.resolveTemplate("学号+姓名+实验名称")
+        )
+        assertEquals(
+            "{class}_{studentId}_{name}_{title}",
+            AssignmentFileNameFormatter.resolveTemplate("班级_学号_姓名_作业名")
+        )
+        assertEquals(
+            "{course}-{name}-{studentId}-{title}",
+            AssignmentFileNameFormatter.resolveTemplate("课程-姓名-学号-标题")
+        )
+        assertEquals(
+            "{course}-{studentId}-{name}-{title}",
+            AssignmentFileNameFormatter.resolveTemplate("课程名-studentId-name-实验名.docx")
+        )
+        assertEquals(
+            "{studentId}-{name}-实验三",
+            AssignmentFileNameFormatter.resolveTemplate("{studentId}-{name}-实验三")
+        )
+        assertEquals(
+            "{studentId}-{name}-C++实验",
+            AssignmentFileNameFormatter.resolveTemplate("学号-姓名-C++实验")
+        )
+        assertEquals(
+            "{studentId}-{name}-{title}",
+            AssignmentFileNameFormatter.resolveTemplate("提交格式：学号-姓名-作业名")
+        )
+        assertEquals(
+            "{studentId}-{name}-{title}",
+            AssignmentFileNameFormatter.resolveTemplate("命名格式为：学号-姓名-作业名")
+        )
+    }
+
+    @Test
+    fun `format does not re-expand placeholders in field values and omits empty placeholder separators`() {
+        assertEquals(
+            "20240101-张三-实验{课程}",
+            AssignmentFileNameFormatter.format(
+                studentId = "20240101",
+                studentName = "张三",
+                assignmentTitle = "实验{课程}",
+                courseName = "数据结构"
+            )
+        )
+        assertEquals(
+            "张三+实验",
+            AssignmentFileNameFormatter.format(
+                studentId = "",
+                studentName = "张三",
+                assignmentTitle = "实验",
+                template = "{studentId}+{name}+{title}"
+            )
+        )
+        assertEquals(
+            "20240101+实验",
+            AssignmentFileNameFormatter.format(
+                studentId = "20240101",
+                studentName = "",
+                assignmentTitle = "实验",
+                template = "{studentId}+{name}+{title}"
+            )
+        )
+        assertEquals(
+            "计科_张三_实验",
+            AssignmentFileNameFormatter.format(
+                studentId = "",
+                studentName = "张三",
+                assignmentTitle = "实验",
+                className = "计科",
+                template = "{class}_{studentId}_{name}_{title}"
+            )
+        )
+        assertEquals(
+            "2024+实验",
+            AssignmentFileNameFormatter.format(
+                studentId = "",
+                studentName = "",
+                assignmentTitle = "实验",
+                template = "2024+{studentId}+{title}"
+            )
+        )
+        assertEquals(
+            "计科_张三_实验",
+            AssignmentFileNameFormatter.format(
+                studentId = "",
+                studentName = "张三",
+                assignmentTitle = "实验",
+                template = "计科_{studentId}_{name}_{title}"
+            )
+        )
+        assertEquals(
+            "",
+            AssignmentFileNameFormatter.format(
+                studentId = "",
+                studentName = "",
+                assignmentTitle = "...",
+                extension = ".docx"
+            )
+        )
+    }
+
+    @Test
+    fun `resolveTemplate falls back safely when hint is empty, too long, or unrecognized`() {
+        val customDefault = "{class}-{studentId}-{name}-{title}"
+        assertEquals(customDefault, AssignmentFileNameFormatter.resolveTemplate(null, customDefault))
+        assertEquals(customDefault, AssignmentFileNameFormatter.resolveTemplate("   ", customDefault))
+        assertEquals(customDefault, AssignmentFileNameFormatter.resolveTemplate("请按要求提交作业", customDefault))
+        assertEquals(
+            customDefault,
+            AssignmentFileNameFormatter.resolveTemplate("其他说明：学号-姓名-作业名", customDefault)
+        )
+        assertEquals(
+            customDefault,
+            AssignmentFileNameFormatter.resolveTemplate("其他说明 学号-姓名-作业名", customDefault)
+        )
+        assertEquals(
+            customDefault,
+            AssignmentFileNameFormatter.resolveTemplate("学号-姓名-".repeat(15), customDefault)
+        )
+        assertEquals(
+            AssignmentFileNameFormatter.DEFAULT_TEMPLATE,
+            AssignmentFileNameFormatter.resolveTemplate("无", "   ")
+        )
+    }
 }
