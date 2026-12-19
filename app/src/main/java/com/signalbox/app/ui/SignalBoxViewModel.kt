@@ -3,6 +3,8 @@ package com.signalbox.app.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.signalbox.app.data.local.AssignmentNamingProfile
+import com.signalbox.app.data.local.AssignmentNamingStore
 import com.signalbox.app.data.local.PendingMergeRecord
 import com.signalbox.app.data.repository.ImportSummary
 import com.signalbox.app.data.repository.SignalRepository
@@ -83,6 +85,7 @@ data class SignalBoxUiState(
     val isXuexitongConnected: Boolean = false,
     val isSyncingXuexitong: Boolean = false,
     val xuexitongLastSyncMillis: Long? = null,
+    val namingProfile: AssignmentNamingProfile = AssignmentNamingProfile(),
     val hasLoadedInitialData: Boolean = false,
     val feedbackMessage: String? = null
 ) {
@@ -107,6 +110,7 @@ private data class LocalControlsState(
 class SignalBoxViewModel(
     private val repository: SignalRepository,
     private val xuexitongCookieStore: XuexitongCookieStore,
+    private val assignmentNamingStore: AssignmentNamingStore,
     private val xuexitongSyncClient: XuexitongSyncClient = XuexitongSyncClient(),
     private val scheduleXuexitongSync: () -> Unit = {},
     private val cancelXuexitongSync: () -> Unit = {},
@@ -124,13 +128,18 @@ class SignalBoxViewModel(
         }
     }
 
+    private val controlsWithNaming: Flow<Pair<LocalControlsState, AssignmentNamingProfile>> =
+        combine(controls, assignmentNamingStore.profileState) { ctrl, profile ->
+            ctrl to profile
+        }
+
     val uiState: StateFlow<SignalBoxUiState> = combine(
         repository.observeSignals(),
         repository.observePendingMerges(),
-        controls,
+        controlsWithNaming,
         xuexitongCookieStore.sessionState,
         tickerFlow
-    ) { allSignals, pendingRecords, ctrl, sessionState, now ->
+    ) { allSignals, pendingRecords, (ctrl, namingProfile), sessionState, now ->
         val conflicts = UrgencyAndConflictCalculator.detectConflicts(allSignals)
         val conflictIds = conflicts.flatMap { it.signalIds }.toSet()
         val conflictDescMap = buildMap<String, String> {
@@ -179,6 +188,7 @@ class SignalBoxViewModel(
             isXuexitongConnected = sessionState.isConnected,
             isSyncingXuexitong = ctrl.isSyncingXuexitong,
             xuexitongLastSyncMillis = sessionState.lastSyncMillis,
+            namingProfile = namingProfile,
             hasLoadedInitialData = true,
             feedbackMessage = ctrl.feedbackMessage
         )
@@ -187,7 +197,8 @@ class SignalBoxViewModel(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = SignalBoxUiState(
             isXuexitongConnected = xuexitongCookieStore.sessionState.value.isConnected,
-            xuexitongLastSyncMillis = xuexitongCookieStore.sessionState.value.lastSyncMillis
+            xuexitongLastSyncMillis = xuexitongCookieStore.sessionState.value.lastSyncMillis,
+            namingProfile = assignmentNamingStore.profileState.value
         )
     )
 
@@ -579,6 +590,16 @@ class SignalBoxViewModel(
         }
     }
 
+    fun saveAssignmentNamingProfile(
+        profile: AssignmentNamingProfile,
+        showFeedbackMessage: Boolean = true
+    ) {
+        assignmentNamingStore.saveProfile(profile)
+        if (showFeedbackMessage) {
+            showFeedback("已保存学号与默认命名配置")
+        }
+    }
+
     fun showFeedback(message: String) {
         controls.update { it.copy(feedbackMessage = message) }
     }
@@ -625,6 +646,7 @@ class SignalBoxViewModel(
         fun factory(
             repository: SignalRepository,
             xuexitongCookieStore: XuexitongCookieStore,
+            assignmentNamingStore: AssignmentNamingStore,
             xuexitongSyncClient: XuexitongSyncClient = XuexitongSyncClient(),
             scheduleXuexitongSync: () -> Unit = {},
             cancelXuexitongSync: () -> Unit = {}
@@ -638,6 +660,7 @@ class SignalBoxViewModel(
                     return SignalBoxViewModel(
                         repository = repository,
                         xuexitongCookieStore = xuexitongCookieStore,
+                        assignmentNamingStore = assignmentNamingStore,
                         xuexitongSyncClient = xuexitongSyncClient,
                         scheduleXuexitongSync = scheduleXuexitongSync,
                         cancelXuexitongSync = cancelXuexitongSync
