@@ -25,5 +25,6 @@ data class SignalEntity(
     val truncationHint: String?,
     val fingerprint: String,
     val createdAtIso: String,
-    val updatedAtIso: String
+    val updatedAtIso: String,
+    val reminderOffsetsCsv: String = "72,24,6,2"
 )
