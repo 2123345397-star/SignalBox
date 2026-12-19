@@ -49,7 +49,11 @@ import com.signalbox.app.ui.components.PendingMergeSheet
 import com.signalbox.app.ui.components.QuickAddDialog
 import com.signalbox.app.ui.components.SignalCard
 import com.signalbox.app.ui.components.SuspectedUpdateDialog
+import com.signalbox.app.ui.components.XuexitongLoginDialog
 import com.signalbox.domain.parser.XiaoQPromptTemplates
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,6 +66,7 @@ fun SignalBoxHomeScreen(
 
     var showImportSheet by remember { mutableStateOf(false) }
     var showQuickAddDialog by remember { mutableStateOf(false) }
+    var showXuexitongLoginDialog by remember { mutableStateOf(false) }
     var showSuspectedUpdateDialog by remember { mutableStateOf(false) }
     var showPendingMergeSheet by remember { mutableStateOf(false) }
 
@@ -191,6 +196,23 @@ fun SignalBoxHomeScreen(
                     )
                 }
             }
+
+            XuexitongSyncStatusBar(
+                isConnected = uiState.isXuexitongConnected,
+                isSyncing = uiState.isSyncingXuexitong,
+                lastSyncMillis = uiState.xuexitongLastSyncMillis,
+                onLoginClick = { showXuexitongLoginDialog = true },
+                onSyncNowClick = {
+                    viewModel.syncXuexitongNow { summary ->
+                        when {
+                            summary.suspectedUpdateCount > 0 -> showSuspectedUpdateDialog = true
+                            summary.pendingConfirmCount > 0 -> showPendingMergeSheet = true
+                        }
+                    }
+                },
+                onDisconnectClick = viewModel::disconnectXuexitong,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            )
 
             if (uiState.suspectedUpdates.isNotEmpty() || uiState.pendingConfirms.isNotEmpty()) {
                 PendingReviewBanner(
@@ -331,6 +353,117 @@ fun SignalBoxHomeScreen(
             onKeepSeparate = viewModel::keepPendingAsSeparate,
             onDismiss = { showPendingMergeSheet = false }
         )
+    }
+
+    if (showXuexitongLoginDialog) {
+        XuexitongLoginDialog(
+            onLoginSuccess = { cookieHeader ->
+                showXuexitongLoginDialog = false
+                viewModel.onXuexitongLoginSuccess(cookieHeader) { summary ->
+                    when {
+                        summary.suspectedUpdateCount > 0 -> showSuspectedUpdateDialog = true
+                        summary.pendingConfirmCount > 0 -> showPendingMergeSheet = true
+                    }
+                }
+            },
+            onDismiss = { showXuexitongLoginDialog = false }
+        )
+    }
+}
+
+private val lastSyncFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+
+@Composable
+private fun XuexitongSyncStatusBar(
+    isConnected: Boolean,
+    isSyncing: Boolean,
+    lastSyncMillis: Long?,
+    onLoginClick: () -> Unit,
+    onSyncNowClick: () -> Unit,
+    onDisconnectClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val containerColor = if (isConnected) {
+        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+    }
+    val contentColor = if (isConnected) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = if (isConnected) "超星学习通 · 已连接" else "超星学习通 · 未连接",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = contentColor
+                )
+                val subtitle = when {
+                    !isConnected -> "本地 WebView 登录，自动同步未提交作业"
+                    isSyncing -> "正在同步课程与未提交作业..."
+                    lastSyncMillis != null -> {
+                        val formatted = Instant.ofEpochMilli(lastSyncMillis)
+                            .atZone(ZoneId.systemDefault())
+                            .format(lastSyncFormatter)
+                        "上次同步：$formatted"
+                    }
+                    else -> "已登录，点击右侧按钮立即同步"
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = contentColor
+                )
+            }
+
+            if (!isConnected) {
+                FilledTonalButton(onClick = onLoginClick) {
+                    Text("登录超星学习通")
+                }
+            } else {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilledTonalButton(
+                        onClick = onSyncNowClick,
+                        enabled = !isSyncing
+                    ) {
+                        Text(if (isSyncing) "同步中..." else "立即同步")
+                    }
+                    TextButton(
+                        onClick = onLoginClick,
+                        enabled = !isSyncing
+                    ) {
+                        Text("重登")
+                    }
+                    TextButton(
+                        onClick = onDisconnectClick,
+                        enabled = !isSyncing
+                    ) {
+                        Text("退出")
+                    }
+                }
+            }
+        }
     }
 }
 
