@@ -34,6 +34,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,12 +56,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.signalbox.app.service.NotificationAlertHelper
+import com.signalbox.app.service.NotificationLaunchAction
 import com.signalbox.app.ui.SignalBoxViewModel
 import com.signalbox.app.ui.SourceFilter
 import com.signalbox.app.ui.components.BentoCard
 import com.signalbox.app.ui.components.ImportSignalSheet
 import com.signalbox.app.ui.components.MeshGradientHeroCard
 import com.signalbox.app.ui.components.NeumorphicControlButton
+import com.signalbox.app.ui.components.NotificationSetupDialog
 import com.signalbox.app.ui.components.PendingMergeSheet
 import com.signalbox.app.ui.components.QuickAddDialog
 import com.signalbox.app.ui.components.ScrollDrivenRevealCard
@@ -68,10 +75,14 @@ import com.signalbox.app.ui.components.SignalCard
 import com.signalbox.app.ui.components.SuspectedUpdateDialog
 import com.signalbox.app.ui.components.XuexitongLoginDialog
 import com.signalbox.app.ui.theme.SignalBoxPalette
+import com.signalbox.app.util.NotificationGuardStatus
+import com.signalbox.app.util.NotificationPermissionHelper
+import com.signalbox.domain.model.SignalSource
 import com.signalbox.domain.model.SignalStatus
 import com.signalbox.domain.model.UrgencyLevel
 import com.signalbox.domain.parser.XiaoQPromptTemplates
 import com.signalbox.domain.service.UrgencyAndConflictCalculator
+import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -87,9 +98,12 @@ private data class DashboardMetrics(
 
 @Composable
 fun SignalBoxHomeScreen(
-    viewModel: SignalBoxViewModel
+    viewModel: SignalBoxViewModel,
+    pendingNotificationAction: NotificationLaunchAction? = null,
+    onConsumeNotificationAction: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val uiState by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
@@ -99,6 +113,25 @@ fun SignalBoxHomeScreen(
     var showXuexitongLoginDialog by remember { mutableStateOf(false) }
     var showSuspectedUpdateDialog by remember { mutableStateOf(false) }
     var showPendingMergeSheet by remember { mutableStateOf(false) }
+    var showNotificationSetupDialog by remember { mutableStateOf(false) }
+    var pendingOpenSuspectedUpdates by remember { mutableStateOf(false) }
+    var guardStatus by remember { mutableStateOf(NotificationPermissionHelper.readStatus(context)) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val refreshed = NotificationPermissionHelper.readStatus(context)
+                guardStatus = refreshed
+                if (refreshed.listenerEnabled) {
+                    NotificationPermissionHelper.requestListenerRebind(context)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val metrics = remember(uiState.allSignals, uiState.currentNow, uiState.conflictIds) {
         val pendingSignals = uiState.allSignals.filter { it.status == SignalStatus.PENDING }
@@ -135,6 +168,68 @@ fun SignalBoxHomeScreen(
     LaunchedEffect(uiState.suspectedUpdates.size) {
         if (uiState.suspectedUpdates.isEmpty()) {
             showSuspectedUpdateDialog = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (pendingNotificationAction == null &&
+            !guardStatus.listenerEnabled &&
+            !NotificationPermissionHelper.isOnboardingDismissed(context)
+        ) {
+            showNotificationSetupDialog = true
+        }
+    }
+
+    LaunchedEffect(pendingNotificationAction) {
+        val launchAction = pendingNotificationAction ?: return@LaunchedEffect
+        showImportSheet = false
+        showQuickAddDialog = false
+        showXuexitongLoginDialog = false
+        showSuspectedUpdateDialog = false
+        showPendingMergeSheet = false
+        showNotificationSetupDialog = false
+        pendingOpenSuspectedUpdates = false
+
+        when (launchAction.action) {
+            NotificationAlertHelper.ACTION_FIX_TRUNCATION -> {
+                viewModel.clearImportDraft()
+                if (launchAction.courseHint.isNotBlank()) {
+                    viewModel.updateImportCourseHint(launchAction.courseHint)
+                }
+                resolveImportSource(launchAction.sourceName)?.let { source ->
+                    viewModel.updateSingleImportSource(source)
+                }
+                showImportSheet = true
+                val sourcePrefix = launchAction.sourceName
+                    .takeIf { it.isNotBlank() }
+                    ?.let { "来自「$it」的" }
+                    .orEmpty()
+                viewModel.showFeedback("已定位${sourcePrefix}截断通知，请粘贴群内完整原文一键补全")
+            }
+
+            NotificationAlertHelper.ACTION_OPEN_SUSPECTED_UPDATES -> {
+                if (uiState.suspectedUpdates.isNotEmpty()) {
+                    showSuspectedUpdateDialog = true
+                } else {
+                    pendingOpenSuspectedUpdates = true
+                }
+            }
+        }
+        onConsumeNotificationAction()
+    }
+
+    LaunchedEffect(
+        pendingOpenSuspectedUpdates,
+        uiState.hasLoadedInitialData,
+        uiState.suspectedUpdates.size
+    ) {
+        if (!pendingOpenSuspectedUpdates) return@LaunchedEffect
+        if (uiState.suspectedUpdates.isNotEmpty()) {
+            showSuspectedUpdateDialog = true
+            pendingOpenSuspectedUpdates = false
+        } else if (uiState.hasLoadedInitialData) {
+            pendingOpenSuspectedUpdates = false
+            viewModel.showFeedback("当前暂无待核对的疑似更新")
         }
     }
 
@@ -199,6 +294,14 @@ fun SignalBoxHomeScreen(
                         modifier = Modifier.padding(horizontal = 16.dp)
                     )
                 }
+            }
+
+            item(key = "notification-guard-strip") {
+                NotificationGuardStatusStrip(
+                    status = guardStatus,
+                    onOpenSetup = { showNotificationSetupDialog = true },
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
             }
 
             item(key = "neumorphic-control-strip") {
@@ -280,6 +383,9 @@ fun SignalBoxHomeScreen(
                             onFixTruncation = {
                                 viewModel.clearImportError()
                                 viewModel.updateImportCourseHint(item.courseOrGroup)
+                                if (item.primarySource == SignalSource.QQ || item.primarySource == SignalSource.WECHAT) {
+                                    viewModel.updateSingleImportSource(item.primarySource)
+                                }
                                 showImportSheet = true
                             }
                         )
@@ -378,6 +484,14 @@ fun SignalBoxHomeScreen(
                 }
             },
             onDismiss = { showXuexitongLoginDialog = false }
+        )
+    }
+
+    if (showNotificationSetupDialog) {
+        NotificationSetupDialog(
+            initialStatus = guardStatus,
+            onStatusChanged = { guardStatus = it },
+            onDismiss = { showNotificationSetupDialog = false }
         )
     }
 }
@@ -1018,5 +1132,163 @@ private fun CopyPromptGlyph(tint: Color) {
             cornerRadius = corner,
             style = Stroke(width = strokeWidth)
         )
+    }
+}
+
+@Composable
+private fun NotificationGuardStatusStrip(
+    status: NotificationGuardStatus,
+    onOpenSetup: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BentoCard(
+        modifier = modifier.fillMaxWidth(),
+        cornerRadius = 20.dp,
+        onClick = onOpenSetup
+    ) {
+        when {
+            !status.listenerEnabled -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.tertiary)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "状态栏实时监听 · 待开启",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SignalBoxPalette.InkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "自动抓取 QQ / 微信群作业与截断提醒，纯本地解析",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SignalBoxPalette.InkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = SignalBoxPalette.InkPrimary
+                    ) {
+                        Text(
+                            text = "去开启",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+
+            !status.isKeepAliveAndAlertReady -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(SignalBoxPalette.StatusConnected)
+                    )
+                    Text(
+                        text = "状态栏监听 · 运行中 · 建议补全保活",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = SignalBoxPalette.InkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer
+                    ) {
+                        Text(
+                            text = "设置",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            else -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(SignalBoxPalette.StatusConnected)
+                    )
+                    Text(
+                        text = "状态栏监听 · 运行中",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = SignalBoxPalette.InkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = SignalBoxPalette.CanvasBackground
+                    ) {
+                        Text(
+                            text = "配置",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = SignalBoxPalette.InkMuted,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun resolveImportSource(sourceName: String): SignalSource? {
+    val trimmed = sourceName.trim()
+    if (trimmed.isBlank()) return null
+    return when {
+        trimmed.equals(SignalSource.WECHAT.name, ignoreCase = true) ||
+            trimmed == SignalSource.WECHAT.displayName -> SignalSource.WECHAT
+        trimmed.equals(SignalSource.QQ.name, ignoreCase = true) ||
+            trimmed == SignalSource.QQ.displayName -> SignalSource.QQ
+        else -> null
     }
 }
