@@ -2,34 +2,37 @@ package com.signalbox.app.ui.screen
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -39,23 +42,49 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.signalbox.app.ui.SignalBoxViewModel
 import com.signalbox.app.ui.SourceFilter
+import com.signalbox.app.ui.components.BentoCard
 import com.signalbox.app.ui.components.ImportSignalSheet
+import com.signalbox.app.ui.components.MeshGradientHeroCard
+import com.signalbox.app.ui.components.NeumorphicControlButton
 import com.signalbox.app.ui.components.PendingMergeSheet
 import com.signalbox.app.ui.components.QuickAddDialog
+import com.signalbox.app.ui.components.ScrollDrivenRevealCard
 import com.signalbox.app.ui.components.SignalCard
 import com.signalbox.app.ui.components.SuspectedUpdateDialog
 import com.signalbox.app.ui.components.XuexitongLoginDialog
+import com.signalbox.app.ui.theme.SignalBoxPalette
+import com.signalbox.domain.model.SignalStatus
+import com.signalbox.domain.model.UrgencyLevel
 import com.signalbox.domain.parser.XiaoQPromptTemplates
+import com.signalbox.domain.service.UrgencyAndConflictCalculator
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val lastSyncFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+
+private data class DashboardMetrics(
+    val pendingCount: Int,
+    val urgentCount: Int,
+    val overdueCount: Int,
+    val activeConflictCount: Int
+)
+
 @Composable
 fun SignalBoxHomeScreen(
     viewModel: SignalBoxViewModel
@@ -63,12 +92,39 @@ fun SignalBoxHomeScreen(
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val listState = rememberLazyListState()
 
     var showImportSheet by remember { mutableStateOf(false) }
     var showQuickAddDialog by remember { mutableStateOf(false) }
     var showXuexitongLoginDialog by remember { mutableStateOf(false) }
     var showSuspectedUpdateDialog by remember { mutableStateOf(false) }
     var showPendingMergeSheet by remember { mutableStateOf(false) }
+
+    val metrics = remember(uiState.allSignals, uiState.currentNow, uiState.conflictIds) {
+        val pendingSignals = uiState.allSignals.filter { it.status == SignalStatus.PENDING }
+        var urgent = 0
+        var overdue = 0
+        var conflicts = 0
+        for (signal in pendingSignals) {
+            when (UrgencyAndConflictCalculator.classifyUrgency(signal, uiState.currentNow)) {
+                UrgencyLevel.OVERDUE -> {
+                    urgent++
+                    overdue++
+                }
+                UrgencyLevel.CRITICAL_24H -> urgent++
+                else -> Unit
+            }
+            if (signal.id in uiState.conflictIds) {
+                conflicts++
+            }
+        }
+        DashboardMetrics(
+            pendingCount = pendingSignals.size,
+            urgentCount = urgent,
+            overdueCount = overdue,
+            activeConflictCount = conflicts
+        )
+    }
 
     LaunchedEffect(uiState.feedbackMessage) {
         val message = uiState.feedbackMessage ?: return@LaunchedEffect
@@ -83,182 +139,137 @@ fun SignalBoxHomeScreen(
     }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = "信标箱 · SignalBox",
-                        fontWeight = FontWeight.SemiBold
-                    )
-                },
-                actions = {
-                    TextButton(
-                        onClick = {
-                            val clipboard = context.getSystemService(ClipboardManager::class.java)
-                            clipboard?.setPrimaryClip(
-                                ClipData.newPlainText(
-                                    "小Q总结指令",
-                                    XiaoQPromptTemplates.DEFAULT_3_DAY_PROMPT
-                                )
-                            )
-                            viewModel.showFeedback("已复制小Q近3天总结指令，去 QQ 群粘贴即可")
-                        }
-                    ) {
-                        Text("复制小Q指令")
-                    }
-
-                    BadgedBox(
-                        badge = {
-                            if (uiState.totalPendingReviewCount > 0) {
-                                Badge {
-                                    Text(uiState.totalPendingReviewCount.toString())
-                                }
-                            }
-                        },
-                        modifier = Modifier.padding(end = 10.dp)
-                    ) {
-                        TextButton(
-                            onClick = {
-                                when {
-                                    uiState.suspectedUpdates.isNotEmpty() -> showSuspectedUpdateDialog = true
-                                    uiState.pendingConfirms.isNotEmpty() -> showPendingMergeSheet = true
-                                    else -> viewModel.showFeedback("当前没有待合并或疑似更新项")
-                                }
-                            }
-                        ) {
-                            Text("待处理")
-                        }
-                    }
-                }
-            )
-        },
-        bottomBar = {
-            Surface(
-                tonalElevation = 4.dp,
-                shadowElevation = 6.dp
-            ) {
-                Column(modifier = Modifier.navigationBarsPadding()) {
-                    HorizontalDivider()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                viewModel.clearImportError()
-                                showImportSheet = true
-                            },
-                            modifier = Modifier.weight(1.25f)
-                        ) {
-                            Text("粘贴 / 小Q 导入")
-                        }
-                        FilledTonalButton(
-                            onClick = {
-                                viewModel.clearQuickAddError()
-                                showQuickAddDialog = true
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("＋ 手动添加")
-                        }
-                    }
-                }
-            }
-        }
+        containerColor = SignalBoxPalette.CanvasBackground,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
     ) { innerPadding ->
-        Column(
+        LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .padding(innerPadding),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(SourceFilter.entries) { filter ->
-                    FilterChip(
-                        selected = uiState.selectedFilter == filter,
-                        onClick = { viewModel.selectSourceFilter(filter) },
-                        label = { Text(filter.label) }
-                    )
-                }
-                item(key = "toggle-completed") {
-                    FilterChip(
-                        selected = uiState.showCompleted,
-                        onClick = { viewModel.toggleShowCompleted() },
-                        label = {
-                            Text(if (uiState.showCompleted) "含已完成" else "仅未完成")
+            item(key = "hero-header") {
+                MeshGradientHeroCard(
+                    pendingCount = metrics.pendingCount,
+                    urgentCount = metrics.urgentCount,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+
+            item(key = "bento-dashboard") {
+                BentoDashboardGrid(
+                    isXuexitongConnected = uiState.isXuexitongConnected,
+                    isSyncingXuexitong = uiState.isSyncingXuexitong,
+                    lastSyncMillis = uiState.xuexitongLastSyncMillis,
+                    urgentCount = metrics.urgentCount,
+                    overdueCount = metrics.overdueCount,
+                    activeConflictCount = metrics.activeConflictCount,
+                    suspectedUpdateCount = uiState.suspectedUpdates.size,
+                    pendingMergeCount = uiState.pendingConfirms.size,
+                    onLoginClick = { showXuexitongLoginDialog = true },
+                    onSyncNowClick = {
+                        viewModel.syncXuexitongNow { summary ->
+                            when {
+                                summary.suspectedUpdateCount > 0 -> showSuspectedUpdateDialog = true
+                                summary.pendingConfirmCount > 0 -> showPendingMergeSheet = true
+                            }
                         }
+                    },
+                    onDisconnectClick = viewModel::disconnectXuexitong,
+                    onOpenPendingReview = {
+                        when {
+                            uiState.suspectedUpdates.isNotEmpty() -> showSuspectedUpdateDialog = true
+                            uiState.pendingConfirms.isNotEmpty() -> showPendingMergeSheet = true
+                            else -> viewModel.showFeedback("当前没有待合并或疑似更新项")
+                        }
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+
+            if (uiState.suspectedUpdates.isNotEmpty() && uiState.pendingConfirms.isNotEmpty()) {
+                item(key = "pending-review-dual-shortcut") {
+                    DualReviewShortcutStrip(
+                        suspectedCount = uiState.suspectedUpdates.size,
+                        pendingMergeCount = uiState.pendingConfirms.size,
+                        onOpenSuspectedUpdates = { showSuspectedUpdateDialog = true },
+                        onOpenPendingMerges = { showPendingMergeSheet = true },
+                        modifier = Modifier.padding(horizontal = 16.dp)
                     )
                 }
             }
 
-            XuexitongSyncStatusBar(
-                isConnected = uiState.isXuexitongConnected,
-                isSyncing = uiState.isSyncingXuexitong,
-                lastSyncMillis = uiState.xuexitongLastSyncMillis,
-                onLoginClick = { showXuexitongLoginDialog = true },
-                onSyncNowClick = {
-                    viewModel.syncXuexitongNow { summary ->
-                        when {
-                            summary.suspectedUpdateCount > 0 -> showSuspectedUpdateDialog = true
-                            summary.pendingConfirmCount > 0 -> showPendingMergeSheet = true
-                        }
-                    }
-                },
-                onDisconnectClick = viewModel::disconnectXuexitong,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-            )
+            item(key = "neumorphic-control-strip") {
+                NeumorphicControlRow(
+                    onImportClick = {
+                        viewModel.clearImportError()
+                        showImportSheet = true
+                    },
+                    onQuickAddClick = {
+                        viewModel.clearQuickAddError()
+                        showQuickAddDialog = true
+                    },
+                    onCopyXiaoQPromptClick = {
+                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                        clipboard?.setPrimaryClip(
+                            ClipData.newPlainText(
+                                "小Q总结指令",
+                                XiaoQPromptTemplates.DEFAULT_3_DAY_PROMPT
+                            )
+                        )
+                        viewModel.showFeedback("已复制小Q近3天总结指令，去 QQ 群粘贴即可")
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+            }
 
-            if (uiState.suspectedUpdates.isNotEmpty() || uiState.pendingConfirms.isNotEmpty()) {
-                PendingReviewBanner(
-                    suspectedCount = uiState.suspectedUpdates.size,
-                    pendingMergeCount = uiState.pendingConfirms.size,
-                    onOpenSuspectedUpdates = { showSuspectedUpdateDialog = true },
-                    onOpenPendingMerges = { showPendingMergeSheet = true },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            item(key = "source-filter-row") {
+                SourceFilterStrip(
+                    selectedFilter = uiState.selectedFilter,
+                    showCompleted = uiState.showCompleted,
+                    visibleCount = uiState.visibleSignals.size,
+                    onSelectFilter = viewModel::selectSourceFilter,
+                    onToggleShowCompleted = viewModel::toggleShowCompleted
                 )
             }
 
             if (uiState.visibleSignals.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                item(key = "empty-state-card") {
+                    BentoCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
                     ) {
-                        Text(
-                            text = "当前筛选下暂无待办",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = "点击下方「粘贴 / 小Q 导入」或「手动添加」快速录入 DDL",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 34.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "当前筛选下暂无待办",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SignalBoxPalette.InkPrimary
+                            )
+                            Text(
+                                text = "使用上方「导入 / 小Q」或「极速添加」录入重要 DDL",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SignalBoxPalette.InkMuted
+                            )
+                        }
                     }
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 6.dp,
-                        bottom = 20.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(uiState.visibleSignals, key = { it.id }) { item ->
+                items(uiState.visibleSignals, key = { it.id }) { item ->
+                    ScrollDrivenRevealCard(
+                        itemKey = item.id,
+                        listState = listState,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    ) {
                         SignalCard(
                             item = item,
                             now = uiState.currentNow,
@@ -371,96 +382,362 @@ fun SignalBoxHomeScreen(
     }
 }
 
-private val lastSyncFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
-
 @Composable
-private fun XuexitongSyncStatusBar(
-    isConnected: Boolean,
-    isSyncing: Boolean,
+private fun BentoDashboardGrid(
+    isXuexitongConnected: Boolean,
+    isSyncingXuexitong: Boolean,
     lastSyncMillis: Long?,
+    urgentCount: Int,
+    overdueCount: Int,
+    activeConflictCount: Int,
+    suspectedUpdateCount: Int,
+    pendingMergeCount: Int,
     onLoginClick: () -> Unit,
     onSyncNowClick: () -> Unit,
     onDisconnectClick: () -> Unit,
+    onOpenPendingReview: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val containerColor = if (isConnected) {
-        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-    }
-    val contentColor = if (isConnected) {
-        MaterialTheme.colorScheme.onSecondaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
+    val totalPendingReview = suspectedUpdateCount + pendingMergeCount
 
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = containerColor
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
+        // Left large Bento card: Xuexitong sync
+        BentoCard(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .weight(1.15f)
+                .fillMaxHeight()
         ) {
             Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = if (isConnected) "超星学习通 · 已连接" else "超星学习通 · 未连接",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = contentColor
-                )
-                val subtitle = when {
-                    !isConnected -> "本地 WebView 登录，自动同步未提交作业"
-                    isSyncing -> "正在同步课程与未提交作业..."
-                    lastSyncMillis != null -> {
-                        val formatted = Instant.ofEpochMilli(lastSyncMillis)
-                            .atZone(ZoneId.systemDefault())
-                            .format(lastSyncFormatter)
-                        "上次同步：$formatted"
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "超星学习通",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = SignalBoxPalette.InkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isXuexitongConnected) {
+                                SignalBoxPalette.StatusConnectedSoft
+                            } else {
+                                SignalBoxPalette.CanvasBackground
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isXuexitongConnected) {
+                                                SignalBoxPalette.StatusConnected
+                                            } else {
+                                                SignalBoxPalette.StatusIdle
+                                            }
+                                        )
+                                )
+                                Text(
+                                    text = if (isXuexitongConnected) "已连接" else "未连接",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (isXuexitongConnected) {
+                                        SignalBoxPalette.StatusConnected
+                                    } else {
+                                        SignalBoxPalette.InkMuted
+                                    },
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                     }
-                    else -> "已登录，点击右侧按钮立即同步"
+
+                    val syncCaption = when {
+                        !isXuexitongConnected -> "本地 WebView 登录\n自动拉取未交作业"
+                        isSyncingXuexitong -> "正在同步课程与作业…"
+                        lastSyncMillis != null -> {
+                            val formatted = Instant.ofEpochMilli(lastSyncMillis)
+                                .atZone(ZoneId.systemDefault())
+                                .format(lastSyncFormatter)
+                            "上次同步\n$formatted"
+                        }
+                        else -> "已登录，点击下方立即同步"
+                    }
+                    Text(
+                        text = syncCaption,
+                        style = MaterialTheme.typography.bodySmall,
+                        lineHeight = 18.sp,
+                        color = SignalBoxPalette.InkSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = contentColor
-                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = if (isXuexitongConnected) onSyncNowClick else onLoginClick,
+                        enabled = !isSyncingXuexitong,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SignalBoxPalette.InkPrimary,
+                            contentColor = Color.White,
+                            disabledContainerColor = SignalBoxPalette.InkMuted.copy(alpha = 0.45f),
+                            disabledContentColor = Color.White
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = when {
+                                !isXuexitongConnected -> "一键登录"
+                                isSyncingXuexitong -> "同步中…"
+                                else -> "立即同步"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+
+                    if (isXuexitongConnected) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "重登",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isSyncingXuexitong) {
+                                    SignalBoxPalette.InkMuted.copy(alpha = 0.45f)
+                                } else {
+                                    SignalBoxPalette.InkSecondary
+                                },
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(
+                                        enabled = !isSyncingXuexitong,
+                                        role = Role.Button,
+                                        onClick = onLoginClick
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                            Text(
+                                text = "·",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = SignalBoxPalette.CardBorder
+                            )
+                            Text(
+                                text = "退出",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isSyncingXuexitong) {
+                                    SignalBoxPalette.InkMuted.copy(alpha = 0.45f)
+                                } else {
+                                    SignalBoxPalette.InkMuted
+                                },
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(
+                                        enabled = !isSyncingXuexitong,
+                                        role = Role.Button,
+                                        onClick = onDisconnectClick
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Right column: two stacked Bento small cards
+        Column(
+            modifier = Modifier
+                .weight(0.85f)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Top-right small card: Today's urgency overview
+            BentoCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "今日紧迫",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = SignalBoxPalette.InkSecondary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = urgentCount.toString(),
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (urgentCount > 0) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                SignalBoxPalette.InkPrimary
+                            }
+                        )
+                        Text(
+                            text = "项",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SignalBoxPalette.InkMuted,
+                            modifier = Modifier.padding(bottom = 5.dp)
+                        )
+                    }
+
+                    val urgencyFootnote = when {
+                        activeConflictCount > 0 -> "含 $activeConflictCount 项冲突"
+                        overdueCount > 0 -> "含 $overdueCount 项已逾期"
+                        urgentCount > 0 -> "24h 内截止"
+                        else -> "暂无紧迫项"
+                    }
+                    Text(
+                        text = urgencyFootnote,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (activeConflictCount > 0) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (activeConflictCount > 0) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            SignalBoxPalette.InkMuted
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
-            if (!isConnected) {
-                FilledTonalButton(onClick = onLoginClick) {
-                    Text("登录超星学习通")
-                }
-            } else {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            // Bottom-right small card: Pending review queue
+            BentoCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                onClick = onOpenPendingReview
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    FilledTonalButton(
-                        onClick = onSyncNowClick,
-                        enabled = !isSyncing
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(if (isSyncing) "同步中..." else "立即同步")
+                        Text(
+                            text = "待复核",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = SignalBoxPalette.InkSecondary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        if (totalPendingReview > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.tertiaryContainer
+                            ) {
+                                Text(
+                                    text = "待处理",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(SignalBoxPalette.StatusConnected)
+                            )
+                        }
                     }
-                    TextButton(
-                        onClick = onLoginClick,
-                        enabled = !isSyncing
+
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text("重登")
+                        Text(
+                            text = totalPendingReview.toString(),
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (totalPendingReview > 0) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                SignalBoxPalette.InkPrimary
+                            }
+                        )
+                        Text(
+                            text = "条",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SignalBoxPalette.InkMuted,
+                            modifier = Modifier.padding(bottom = 5.dp)
+                        )
                     }
-                    TextButton(
-                        onClick = onDisconnectClick,
-                        enabled = !isSyncing
-                    ) {
-                        Text("退出")
+
+                    val reviewFootnote = when {
+                        suspectedUpdateCount > 0 && pendingMergeCount > 0 ->
+                            "更新 $suspectedUpdateCount · 合并 $pendingMergeCount"
+                        suspectedUpdateCount > 0 -> "疑似更新待核对"
+                        pendingMergeCount > 0 -> "待合并去重"
+                        else -> "已全部清空"
                     }
+                    Text(
+                        text = reviewFootnote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (totalPendingReview == 0) {
+                            SignalBoxPalette.StatusConnected
+                        } else {
+                            SignalBoxPalette.InkSecondary
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -468,46 +745,278 @@ private fun XuexitongSyncStatusBar(
 }
 
 @Composable
-private fun PendingReviewBanner(
+private fun DualReviewShortcutStrip(
     suspectedCount: Int,
     pendingMergeCount: Int,
     onOpenSuspectedUpdates: () -> Unit,
     onOpenPendingMerges: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
+    Row(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.tertiaryContainer
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        Surface(
+            onClick = onOpenSuspectedUpdates,
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f),
+            modifier = Modifier.weight(1f)
         ) {
-            val summaryParts = buildList {
-                if (suspectedCount > 0) add("疑似更新 $suspectedCount 条")
-                if (pendingMergeCount > 0) add("待合并确认 $pendingMergeCount 条")
-            }
             Text(
-                text = "待处理去重提醒：${summaryParts.joinToString(" · ")}",
-                style = MaterialTheme.typography.labelLarge,
+                text = "核对疑似更新 ($suspectedCount)",
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onTertiaryContainer
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
             )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (suspectedCount > 0) {
-                    Button(onClick = onOpenSuspectedUpdates) {
-                        Text("核对疑似更新 ($suspectedCount)")
-                    }
-                }
-                if (pendingMergeCount > 0) {
-                    FilledTonalButton(onClick = onOpenPendingMerges) {
-                        Text("处理待合并 ($pendingMergeCount)")
-                    }
-                }
+        }
+        Surface(
+            onClick = onOpenPendingMerges,
+            shape = RoundedCornerShape(14.dp),
+            color = SignalBoxPalette.CardSurface,
+            border = BorderStroke(1.dp, SignalBoxPalette.CardBorder),
+            modifier = Modifier.weight(1f)
+        ) {
+            Text(
+                text = "处理待合并 ($pendingMergeCount)",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = SignalBoxPalette.InkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun NeumorphicControlRow(
+    onImportClick: () -> Unit,
+    onQuickAddClick: () -> Unit,
+    onCopyXiaoQPromptClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val iconTint = MaterialTheme.colorScheme.primary
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        NeumorphicControlButton(
+            label = "导入 / 小Q",
+            onClick = onImportClick,
+            modifier = Modifier.weight(1f),
+            icon = { ImportGlyph(tint = iconTint) }
+        )
+        NeumorphicControlButton(
+            label = "极速添加",
+            onClick = onQuickAddClick,
+            modifier = Modifier.weight(1f),
+            icon = { PlusGlyph(tint = iconTint) }
+        )
+        NeumorphicControlButton(
+            label = "小Q指令",
+            onClick = onCopyXiaoQPromptClick,
+            modifier = Modifier.weight(1f),
+            icon = { CopyPromptGlyph(tint = iconTint) }
+        )
+    }
+}
+
+@Composable
+private fun SourceFilterStrip(
+    selectedFilter: SourceFilter,
+    showCompleted: Boolean,
+    visibleCount: Int,
+    onSelectFilter: (SourceFilter) -> Unit,
+    onToggleShowCompleted: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "待办清单",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = SignalBoxPalette.InkPrimary
+            )
+            Text(
+                text = "共 $visibleCount 项",
+                style = MaterialTheme.typography.labelMedium,
+                color = SignalBoxPalette.InkMuted
+            )
+        }
+
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(SourceFilter.entries, key = { it.name }) { filter ->
+                CompactFilterPill(
+                    label = filter.label,
+                    selected = selectedFilter == filter,
+                    onClick = { onSelectFilter(filter) }
+                )
+            }
+            item(key = "toggle-completed") {
+                CompactFilterPill(
+                    label = if (showCompleted) "含已完成" else "仅未完成",
+                    selected = showCompleted,
+                    accentWhenSelected = true,
+                    onClick = onToggleShowCompleted
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun CompactFilterPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    accentWhenSelected: Boolean = false
+) {
+    val containerColor = when {
+        selected && accentWhenSelected -> MaterialTheme.colorScheme.secondaryContainer
+        selected -> SignalBoxPalette.InkPrimary
+        else -> SignalBoxPalette.CardSurface.copy(alpha = 0.86f)
+    }
+    val contentColor = when {
+        selected && accentWhenSelected -> MaterialTheme.colorScheme.onSecondaryContainer
+        selected -> Color.White
+        else -> SignalBoxPalette.InkSecondary
+    }
+    val border = if (selected) {
+        null
+    } else {
+        BorderStroke(1.dp, SignalBoxPalette.CardBorder)
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = containerColor,
+        border = border
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = contentColor,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+        )
+    }
+}
+
+@Composable
+private fun ImportGlyph(tint: Color) {
+    Canvas(modifier = Modifier.size(18.dp)) {
+        val stroke = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
+        // Tray base
+        drawLine(
+            color = tint,
+            start = Offset(size.width * 0.16f, size.height * 0.78f),
+            end = Offset(size.width * 0.84f, size.height * 0.78f),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = tint,
+            start = Offset(size.width * 0.16f, size.height * 0.56f),
+            end = Offset(size.width * 0.16f, size.height * 0.78f),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = tint,
+            start = Offset(size.width * 0.84f, size.height * 0.56f),
+            end = Offset(size.width * 0.84f, size.height * 0.78f),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Round
+        )
+        // Down arrow
+        drawLine(
+            color = tint,
+            start = Offset(size.width * 0.50f, size.height * 0.16f),
+            end = Offset(size.width * 0.50f, size.height * 0.60f),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = tint,
+            start = Offset(size.width * 0.34f, size.height * 0.45f),
+            end = Offset(size.width * 0.50f, size.height * 0.61f),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = tint,
+            start = Offset(size.width * 0.66f, size.height * 0.45f),
+            end = Offset(size.width * 0.50f, size.height * 0.61f),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+@Composable
+private fun PlusGlyph(tint: Color) {
+    Canvas(modifier = Modifier.size(18.dp)) {
+        val strokeWidth = 1.9.dp.toPx()
+        drawLine(
+            color = tint,
+            start = Offset(size.width * 0.50f, size.height * 0.18f),
+            end = Offset(size.width * 0.50f, size.height * 0.82f),
+            strokeWidth = strokeWidth,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = tint,
+            start = Offset(size.width * 0.18f, size.height * 0.50f),
+            end = Offset(size.width * 0.82f, size.height * 0.50f),
+            strokeWidth = strokeWidth,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+@Composable
+private fun CopyPromptGlyph(tint: Color) {
+    Canvas(modifier = Modifier.size(18.dp)) {
+        val strokeWidth = 1.6.dp.toPx()
+        val corner = CornerRadius(3.dp.toPx())
+        // Back sheet
+        drawRoundRect(
+            color = tint.copy(alpha = 0.50f),
+            topLeft = Offset(size.width * 0.16f, size.height * 0.14f),
+            size = Size(size.width * 0.52f, size.height * 0.58f),
+            cornerRadius = corner,
+            style = Stroke(width = strokeWidth)
+        )
+        // Front sheet
+        drawRoundRect(
+            color = SignalBoxPalette.CanvasBackground,
+            topLeft = Offset(size.width * 0.34f, size.height * 0.28f),
+            size = Size(size.width * 0.50f, size.height * 0.58f),
+            cornerRadius = corner
+        )
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(size.width * 0.34f, size.height * 0.28f),
+            size = Size(size.width * 0.50f, size.height * 0.58f),
+            cornerRadius = corner,
+            style = Stroke(width = strokeWidth)
+        )
     }
 }
