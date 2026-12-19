@@ -14,6 +14,10 @@ captures/
 .externalNativeBuild/
 .cxx/
 
+# Local Multi-AI Runner & Agent State (NEVER commit)
+/.local-runner/
+/.agents/
+
 # Keystores & Signing Secrets (NEVER commit)
 *.jks
 *.keystore
