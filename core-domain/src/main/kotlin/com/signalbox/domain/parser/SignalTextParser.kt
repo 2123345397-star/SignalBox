@@ -1,0 +1,132 @@
+package com.signalbox.domain.parser
+
+import com.signalbox.domain.model.NotificationPayload
+import com.signalbox.domain.model.SignalItem
+import com.signalbox.domain.model.SignalSource
+import com.signalbox.domain.model.SignalType
+import com.signalbox.domain.model.SubmissionInfo
+import java.time.LocalDateTime
+import java.util.UUID
+
+/**
+ * 通用群通知 / 粘贴文本 / 状态栏通知 解析为 SignalItem。
+ */
+class SignalTextParser(
+    private val notificationExtractor: NotificationTextExtractor = NotificationTextExtractor()
+) {
+
+    companion object {
+        private val emailRegex = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""")
+        private val namingRegex = Regex("""(?:命名(?:格式|要求)?|文件名(?:格式)?|格式为|按)\s*[:：]?\s*[“"《「]?([^\s，。,;；”"》」]{4,40})[”"》」]?""")
+        private val bracketCourseRegex = Regex("""[【\[]([^】\]]{2,18})[】\]]""")
+
+        fun inferSignalType(text: String): SignalType = when {
+            text.contains("实验") || text.contains("上机") -> SignalType.LAB
+            text.contains("考试") || text.contains("测验") || text.contains("小测") -> SignalType.EXAM
+            text.contains("报名") || text.contains("填表") || text.contains("问卷") -> SignalType.REGISTRATION
+            text.contains("调课") || text.contains("改时间") || text.contains("补课") || text.contains("延期") -> SignalType.SCHEDULE_CHANGE
+            text.contains("作业") || text.contains("论文") || text.contains("报告") || text.contains("答辩") -> SignalType.ASSIGNMENT
+            else -> SignalType.NOTICE
+        }
+    }
+
+    fun parseRawText(
+        rawText: String,
+        source: SignalSource = SignalSource.QQ,
+        courseOrGroupHint: String = "",
+        referenceTime: LocalDateTime = LocalDateTime.now(),
+        id: String = "sig-${UUID.randomUUID().toString().take(8)}"
+    ): SignalItem {
+        val trimmed = rawText.trim()
+        val parsedDeadline = ChineseDateTimeParser.parse(trimmed, referenceTime)
+        val course = courseOrGroupHint.ifBlank { extractCourseOrGroup(trimmed) }
+        val normalizedCourse = TextNormalizer.normalizeCourseOrGroup(course)
+        val title = extractCleanTitle(trimmed, course)
+        val normalizedTitle = TextNormalizer.normalizeTitle(title)
+        val submission = extractSubmissionInfo(trimmed)
+        val type = inferSignalType(trimmed)
+
+        return SignalItem(
+            id = id,
+            title = title,
+            normalizedTitle = normalizedTitle,
+            courseOrGroup = course,
+            normalizedCourse = normalizedCourse,
+            type = type,
+            primarySource = source,
+            sources = setOf(source),
+            deadline = parsedDeadline?.dateTime,
+            deadlineText = parsedDeadline?.matchedText,
+            rawContent = trimmed,
+            summary = trimmed.replace('\n', ' ').take(100),
+            submissionInfo = submission,
+            fingerprint = TextNormalizer.buildFingerprint(normalizedTitle, normalizedCourse, parsedDeadline?.dateTime),
+            createdAt = referenceTime,
+            updatedAt = referenceTime
+        )
+    }
+
+    fun parseNotification(payload: NotificationPayload): SignalItem? {
+        val extraction = notificationExtractor.extract(payload)
+        if (!extraction.isRelevantSignal) return null
+
+        val base = parseRawText(
+            rawText = extraction.effectiveText,
+            source = extraction.source,
+            courseOrGroupHint = payload.title,
+            referenceTime = payload.receivedAt
+        )
+        return base.copy(
+            isTruncatedSuspected = extraction.truncationAssessment.isSuspected,
+            truncationHint = extraction.truncationAssessment.suggestedAction
+        )
+    }
+
+    private fun extractCourseOrGroup(text: String): String {
+        val bracket = bracketCourseRegex.find(text)?.groupValues?.getOrNull(1)?.trim()
+        if (bracket != null && bracket !in setOf("通知", "重要通知", "作业", "紧急", "提醒")) {
+            return bracket
+        }
+        return ""
+    }
+
+    private fun extractCleanTitle(text: String, course: String): String {
+        val firstLine = text.lines().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        var cleaned = firstLine
+            .replace(Regex("""^(@全体成员|@所有人|@我|\[有人@我])\s*"""), "")
+            .replace(Regex("""^(【[^】]{1,12}】|\[[^\]]{1,12}])\s*"""), "")
+            .replace(Regex("""^(请各位同学|各位同学|同学们|大家|麻烦大家|通知|提醒)[:：，,\s]*"""), "")
+            .trim()
+
+        // 截断过长正文为简洁标题
+        val stopIdx = cleaned.indexOfAny(charArrayOf('。', '！', '!', '\n'))
+        if (stopIdx in 6..36) {
+            cleaned = cleaned.substring(0, stopIdx)
+        } else if (cleaned.length > 36) {
+            cleaned = cleaned.take(36)
+        }
+
+        return cleaned.ifBlank {
+            if (course.isNotBlank()) "${course}新通知" else text.take(24)
+        }
+    }
+
+    private fun extractSubmissionInfo(text: String): SubmissionInfo {
+        val email = emailRegex.find(text)?.value
+        val method = when {
+            text.contains("学习通") -> "学习通"
+            email != null || text.contains("邮箱") -> "邮箱"
+            text.contains("群作业") -> "QQ群作业"
+            text.contains("雨课堂") -> "雨课堂"
+            text.contains("纸质") -> "纸质提交"
+            text.contains("网盘") || text.contains("金山文档") || text.contains("腾讯文档") -> "在线文档/网盘"
+            else -> null
+        }
+        val naming = namingRegex.find(text)?.groupValues?.getOrNull(1)?.trim()
+        return SubmissionInfo(
+            method = method,
+            target = email,
+            namingTemplate = naming
+        )
+    }
+}

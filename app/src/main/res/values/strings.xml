@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">信标箱</string>
+    <string name="notification_listener_label">信标箱 DDL 通知捕获</string>
+</resources>
