@@ -6,9 +6,21 @@ import com.signalbox.app.data.repository.SignalRepository
 import com.signalbox.app.data.xuexitong.XuexitongCookieStore
 import com.signalbox.app.data.xuexitong.XuexitongSyncClient
 import com.signalbox.app.data.xuexitong.XuexitongSyncWorker
+import com.signalbox.app.reminder.ReminderScheduler
 import com.signalbox.app.service.NotificationAlertHelper
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.time.LocalDateTime
 
 class SignalBoxApp : Application() {
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val rescheduleMutex = Mutex()
 
     val database: SignalBoxDatabase by lazy {
         SignalBoxDatabase.create(applicationContext)
@@ -21,7 +33,8 @@ class SignalBoxApp : Application() {
             signalDao = database.signalDao(),
             pendingMergeDao = database.pendingMergeDao(),
             hasSeededDemo = { prefs.getBoolean(KEY_DEMO_SEEDED, false) },
-            markDemoSeeded = { prefs.edit().putBoolean(KEY_DEMO_SEEDED, true).apply() }
+            markDemoSeeded = { prefs.edit().putBoolean(KEY_DEMO_SEEDED, true).apply() },
+            onSignalsChanged = ::triggerReminderReschedule
         )
     }
 
@@ -36,8 +49,29 @@ class SignalBoxApp : Application() {
     override fun onCreate() {
         super.onCreate()
         NotificationAlertHelper.ensureChannels(applicationContext)
+        ReminderScheduler.ensureReminderChannels(applicationContext)
+        triggerReminderReschedule()
         if (xuexitongCookieStore.hasValidSession()) {
             XuexitongSyncWorker.schedulePeriodic(applicationContext)
+        }
+    }
+
+    fun triggerReminderReschedule() {
+        appScope.launch {
+            try {
+                rescheduleMutex.withLock {
+                    val allSignals = repository.getAllSignalsOnce()
+                    ReminderScheduler.rescheduleAll(
+                        context = applicationContext,
+                        items = allSignals,
+                        now = LocalDateTime.now()
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 避免后台闹钟重算异常影响主流程
+            }
         }
     }
 

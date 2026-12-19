@@ -1,7 +1,9 @@
 package com.signalbox.app.data.local
 
+import com.signalbox.domain.model.CustomReminderPoint
 import com.signalbox.domain.model.DedupDecision
 import com.signalbox.domain.model.FieldDiff
+import com.signalbox.domain.model.ReminderIntensity
 import com.signalbox.domain.model.SignalItem
 import com.signalbox.domain.model.SignalSource
 import com.signalbox.domain.model.SignalStatus
@@ -27,13 +29,11 @@ data class PendingMergeRecord(
 
 object SignalMapper {
 
+    private const val EMPTY_OFFSETS_SENTINEL = "NONE"
     private val isoFormatter: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE_TIME
 
     fun toEntity(item: SignalItem): SignalEntity {
         val sources = item.sources.ifEmpty { setOf(item.primarySource) }
-        val reminderOffsets = item.reminderOffsetsHours.ifEmpty {
-            SignalItem.DEFAULT_REMINDER_OFFSETS_HOURS
-        }
         return SignalEntity(
             id = item.id,
             title = item.title,
@@ -56,7 +56,8 @@ object SignalMapper {
             fingerprint = item.fingerprint,
             createdAtIso = formatIso(item.createdAt),
             updatedAtIso = formatIso(item.updatedAt),
-            reminderOffsetsCsv = reminderOffsets.joinToString(",")
+            reminderOffsetsCsv = serializeReminderOffsets(item.reminderOffsetsHours),
+            customRemindersJson = customReminderPointsToJsonArray(item.customReminderPoints).toString()
         )
     }
 
@@ -70,10 +71,11 @@ object SignalMapper {
 
         val createdAt = parseIso(entity.createdAtIso) ?: LocalDateTime.now()
         val updatedAt = parseIso(entity.updatedAtIso) ?: createdAt
-        val reminderOffsets = entity.reminderOffsetsCsv
-            .split(",")
-            .mapNotNull { it.trim().toIntOrNull() }
-            .ifEmpty { SignalItem.DEFAULT_REMINDER_OFFSETS_HOURS }
+        val customPoints = parseCustomReminderPointsJson(entity.customRemindersJson)
+        val reminderOffsets = parseReminderOffsetsCsv(
+            raw = entity.reminderOffsetsCsv,
+            hasCustomPoints = customPoints.isNotEmpty()
+        )
 
         return SignalItem(
             id = entity.id,
@@ -99,7 +101,8 @@ object SignalMapper {
             fingerprint = entity.fingerprint,
             createdAt = createdAt,
             updatedAt = updatedAt,
-            reminderOffsetsHours = reminderOffsets
+            reminderOffsetsHours = reminderOffsets,
+            customReminderPoints = customPoints
         )
     }
 
@@ -143,7 +146,7 @@ object SignalMapper {
 
     private fun signalToJson(item: SignalItem): JSONObject {
         val sources = item.sources.ifEmpty { setOf(item.primarySource) }
-        val reminders = item.reminderOffsetsHours.ifEmpty { SignalItem.DEFAULT_REMINDER_OFFSETS_HOURS }
+        val cleanedOffsets = item.reminderOffsetsHours.filter { it > 0 }.distinct().sortedDescending()
         return JSONObject().apply {
             put("id", item.id)
             put("title", item.title)
@@ -166,7 +169,8 @@ object SignalMapper {
             put("fingerprint", item.fingerprint)
             put("createdAtIso", formatIso(item.createdAt))
             put("updatedAtIso", formatIso(item.updatedAt))
-            put("reminderOffsetsHours", JSONArray(reminders))
+            put("reminderOffsetsHours", JSONArray(cleanedOffsets))
+            put("customReminderPoints", customReminderPointsToJsonArray(item.customReminderPoints))
         }
     }
 
@@ -182,14 +186,26 @@ object SignalMapper {
             }
         }.ifEmpty { setOf(primarySource) }
 
-        val remindersArray = json.optJSONArray("reminderOffsetsHours")
-        val reminders = buildList {
+        val customPoints = parseCustomReminderPointsJsonArray(json.optJSONArray("customReminderPoints"))
+        val reminders = if (json.has("reminderOffsetsHours") && !json.isNull("reminderOffsetsHours")) {
+            val remindersArray = json.optJSONArray("reminderOffsetsHours")
             if (remindersArray != null) {
-                for (i in 0 until remindersArray.length()) {
-                    add(remindersArray.optInt(i))
-                }
+                buildList {
+                    for (i in 0 until remindersArray.length()) {
+                        val value = remindersArray.optInt(i, -1)
+                        if (value > 0) add(value)
+                    }
+                }.distinct().sortedDescending()
+            } else if (customPoints.isNotEmpty()) {
+                emptyList()
+            } else {
+                SignalItem.DEFAULT_REMINDER_OFFSETS_HOURS
             }
-        }.ifEmpty { SignalItem.DEFAULT_REMINDER_OFFSETS_HOURS }
+        } else if (customPoints.isNotEmpty()) {
+            emptyList()
+        } else {
+            SignalItem.DEFAULT_REMINDER_OFFSETS_HOURS
+        }
 
         val createdAt = parseIso(json.optNullableString("createdAtIso")) ?: LocalDateTime.now()
         val updatedAt = parseIso(json.optNullableString("updatedAtIso")) ?: createdAt
@@ -218,8 +234,76 @@ object SignalMapper {
             fingerprint = json.optString("fingerprint"),
             createdAt = createdAt,
             updatedAt = updatedAt,
-            reminderOffsetsHours = reminders
+            reminderOffsetsHours = reminders,
+            customReminderPoints = customPoints
         )
+    }
+
+    private fun serializeReminderOffsets(offsets: List<Int>): String {
+        val cleaned = offsets.filter { it > 0 }.distinct().sortedDescending()
+        return if (cleaned.isEmpty()) EMPTY_OFFSETS_SENTINEL else cleaned.joinToString(",")
+    }
+
+    private fun parseReminderOffsetsCsv(raw: String, hasCustomPoints: Boolean): List<Int> {
+        val trimmed = raw.trim()
+        if (trimmed.equals(EMPTY_OFFSETS_SENTINEL, ignoreCase = true)) {
+            return emptyList()
+        }
+        if (trimmed.isEmpty()) {
+            return if (hasCustomPoints) emptyList() else SignalItem.DEFAULT_REMINDER_OFFSETS_HOURS
+        }
+        val parsed = trimmed
+            .split(",")
+            .mapNotNull { it.trim().toIntOrNull()?.takeIf { h -> h > 0 } }
+            .distinct()
+            .sortedDescending()
+        return when {
+            parsed.isNotEmpty() -> parsed
+            hasCustomPoints -> emptyList()
+            else -> SignalItem.DEFAULT_REMINDER_OFFSETS_HOURS
+        }
+    }
+
+    private fun customReminderPointsToJsonArray(points: List<CustomReminderPoint>): JSONArray {
+        return JSONArray().apply {
+            for (point in points) {
+                put(
+                    JSONObject().apply {
+                        put("triggerAtIso", formatIso(point.triggerAt))
+                        putNullable("intensity", point.intensity?.name)
+                        put("label", point.label)
+                    }
+                )
+            }
+        }
+    }
+
+    private fun parseCustomReminderPointsJson(rawJson: String?): List<CustomReminderPoint> {
+        if (rawJson.isNullOrBlank()) return emptyList()
+        val array = runCatching { JSONArray(rawJson) }.getOrNull() ?: return emptyList()
+        return parseCustomReminderPointsJsonArray(array)
+    }
+
+    private fun parseCustomReminderPointsJsonArray(array: JSONArray?): List<CustomReminderPoint> {
+        if (array == null) return emptyList()
+        return buildList {
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val triggerAt = parseIso(obj.optNullableString("triggerAtIso")) ?: continue
+                val intensityRaw = obj.optNullableString("intensity")
+                val intensity = intensityRaw?.let { name ->
+                    runCatching { ReminderIntensity.valueOf(name) }.getOrNull()
+                }
+                val label = obj.optString("label", "")
+                add(
+                    CustomReminderPoint(
+                        triggerAt = triggerAt,
+                        intensity = intensity,
+                        label = label
+                    )
+                )
+            }
+        }
     }
 
     private fun diffsToJson(diffs: List<FieldDiff>): JSONArray {

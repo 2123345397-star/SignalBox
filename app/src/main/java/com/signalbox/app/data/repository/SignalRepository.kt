@@ -8,6 +8,7 @@ import com.signalbox.app.data.local.SignalDao
 import com.signalbox.app.data.local.SignalMapper
 import com.signalbox.domain.dedup.DedupEngine
 import com.signalbox.domain.demo.DemoSignalRepository
+import com.signalbox.domain.model.CustomReminderPoint
 import com.signalbox.domain.model.DedupDecision
 import com.signalbox.domain.model.SignalItem
 import com.signalbox.domain.model.SignalStatus
@@ -48,7 +49,8 @@ class SignalRepository(
     private val pendingMergeDao: PendingMergeDao = database.pendingMergeDao(),
     private val dedupEngine: DedupEngine = DedupEngine(),
     private val hasSeededDemo: () -> Boolean = { false },
-    private val markDemoSeeded: () -> Unit = {}
+    private val markDemoSeeded: () -> Unit = {},
+    private val onSignalsChanged: () -> Unit = {}
 ) {
 
     private val writeMutex = Mutex()
@@ -65,13 +67,27 @@ class SignalRepository(
         }
     }
 
+    suspend fun getSignalById(signalId: String): SignalItem? {
+        return signalDao.getById(signalId)?.let(SignalMapper::toDomain)
+    }
+
+    suspend fun getAllSignalsOnce(): List<SignalItem> {
+        return signalDao.getAllOnce().map(SignalMapper::toDomain)
+    }
+
     suspend fun ensureDemoDataSeeded(referenceTime: LocalDateTime = LocalDateTime.now()) {
-        writeMutex.withLock {
+        val seeded = writeMutex.withLock {
             if (!hasSeededDemo() && signalDao.count() == 0) {
                 val demoItems = DemoSignalRepository.sampleSignals(referenceTime)
                 signalDao.upsertAll(demoItems.map(SignalMapper::toEntity))
                 markDemoSeeded()
+                true
+            } else {
+                false
             }
+        }
+        if (seeded) {
+            notifySignalsChanged()
         }
     }
 
@@ -81,7 +97,7 @@ class SignalRepository(
     ): ImportSummary {
         if (items.isEmpty()) return ImportSummary()
 
-        return writeMutex.withLock {
+        val summary = writeMutex.withLock {
             database.withTransaction {
                 val workingSignals = signalDao.getAllOnce().map(SignalMapper::toDomain).toMutableList()
                 var autoMerged = 0
@@ -180,17 +196,21 @@ class SignalRepository(
                 )
             }
         }
+        if (summary.createdCount > 0 || summary.autoMergedCount > 0 || summary.pendingConfirmCount > 0) {
+            notifySignalsChanged()
+        }
+        return summary
     }
 
     /**
-     * 疑似更新：以数据库最新原卡片为基准重合并并覆盖，重算分阶段提醒时间点。
-     * 返回重算后的后续提醒节点，供 UI 展示确认反馈（Phase 4 将在此同步注册系统闹钟）。
+     * 疑似更新：以数据库最新原卡片为基准重合并并覆盖，重算分阶段提醒时间点并同步系统闹钟。
      */
     suspend fun applySuspectedUpdate(
         recordId: String,
         now: LocalDateTime = LocalDateTime.now()
     ): List<LocalDateTime> {
-        return writeMutex.withLock {
+        var didModifySignals = false
+        val schedule = writeMutex.withLock {
             database.withTransaction {
                 val entity = pendingMergeDao.getById(recordId) ?: return@withTransaction emptyList()
                 val record = SignalMapper.toPendingMergeRecord(entity) ?: run {
@@ -207,9 +227,15 @@ class SignalRepository(
 
                 signalDao.upsert(SignalMapper.toEntity(updatedItem))
                 pendingMergeDao.deleteById(recordId)
-                UrgencyAndConflictCalculator.computeReminderSchedule(updatedItem, now)
+                didModifySignals = true
+                UrgencyAndConflictCalculator.buildEscalatingReminderPlan(updatedItem, now)
+                    .map { it.triggerAt }
             }
         }
+        if (didModifySignals) {
+            notifySignalsChanged()
+        }
+        return schedule
     }
 
     /** 疑似更新：忽略本次变更，保留原卡片。 */
@@ -224,6 +250,7 @@ class SignalRepository(
         recordId: String,
         now: LocalDateTime = LocalDateTime.now()
     ) {
+        var didModifySignals = false
         writeMutex.withLock {
             database.withTransaction {
                 val entity = pendingMergeDao.getById(recordId) ?: return@withTransaction
@@ -245,14 +272,19 @@ class SignalRepository(
                         pendingMergeDao.deleteByAnySignalId(incomingId)
                     }
                     pendingMergeDao.deleteById(recordId)
+                    didModifySignals = true
                 } else {
                     if (incomingId == null || signalDao.getById(incomingId) == null) {
                         val standalone = latestIncoming.copy(updatedAt = now).withRefreshedFingerprint()
                         signalDao.upsert(SignalMapper.toEntity(standalone))
+                        didModifySignals = true
                     }
                     pendingMergeDao.deleteById(recordId)
                 }
             }
+        }
+        if (didModifySignals) {
+            notifySignalsChanged()
         }
     }
 
@@ -269,17 +301,39 @@ class SignalRepository(
         signalId: String,
         now: LocalDateTime = LocalDateTime.now()
     ) {
-        writeMutex.withLock {
-            val entity = signalDao.getById(signalId) ?: return@withLock
+        val updated = writeMutex.withLock {
+            val entity = signalDao.getById(signalId) ?: return@withLock false
             val current = SignalMapper.toDomain(entity)
             val nextStatus = if (current.status == SignalStatus.COMPLETED) {
                 SignalStatus.PENDING
             } else {
                 SignalStatus.COMPLETED
             }
-            val updated = current.copy(status = nextStatus, updatedAt = now)
-            signalDao.upsert(SignalMapper.toEntity(updated))
+            val nextItem = current.copy(status = nextStatus, updatedAt = now)
+            signalDao.upsert(SignalMapper.toEntity(nextItem))
+            true
         }
+        if (updated) {
+            notifySignalsChanged()
+        }
+    }
+
+    suspend fun markCompletedIfPending(
+        signalId: String,
+        now: LocalDateTime = LocalDateTime.now()
+    ): Boolean {
+        val updated = writeMutex.withLock {
+            val entity = signalDao.getById(signalId) ?: return@withLock false
+            val current = SignalMapper.toDomain(entity)
+            if (current.status != SignalStatus.PENDING) return@withLock false
+            val nextItem = current.copy(status = SignalStatus.COMPLETED, updatedAt = now)
+            signalDao.upsert(SignalMapper.toEntity(nextItem))
+            true
+        }
+        if (updated) {
+            notifySignalsChanged()
+        }
+        return updated
     }
 
     suspend fun deleteSignal(signalId: String) {
@@ -289,6 +343,42 @@ class SignalRepository(
                 pendingMergeDao.deleteByAnySignalId(signalId)
             }
         }
+        notifySignalsChanged()
+    }
+
+    suspend fun updateReminderConfig(
+        signalId: String,
+        reminderOffsetsHours: List<Int>,
+        customReminderPoints: List<CustomReminderPoint>,
+        now: LocalDateTime = LocalDateTime.now()
+    ): Boolean {
+        val updated = writeMutex.withLock {
+            database.withTransaction {
+                val entity = signalDao.getById(signalId) ?: return@withTransaction false
+                val current = SignalMapper.toDomain(entity)
+                val sanitizedOffsets = reminderOffsetsHours
+                    .filter { it > 0 }
+                    .distinct()
+                    .sortedDescending()
+                val sanitizedPoints = customReminderPoints
+                    .sortedBy { it.triggerAt }
+                val nextItem = current.copy(
+                    reminderOffsetsHours = sanitizedOffsets,
+                    customReminderPoints = sanitizedPoints,
+                    updatedAt = now
+                )
+                signalDao.upsert(SignalMapper.toEntity(nextItem))
+                true
+            }
+        }
+        if (updated) {
+            notifySignalsChanged()
+        }
+        return updated
+    }
+
+    private fun notifySignalsChanged() {
+        runCatching { onSignalsChanged() }
     }
 
     private fun mergePendingConfirm(

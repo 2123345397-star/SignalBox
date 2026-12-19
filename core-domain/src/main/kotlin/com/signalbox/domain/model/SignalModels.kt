@@ -37,6 +37,25 @@ enum class UrgencyLevel(val displayName: String, val sortRank: Int) {
     UNSCHEDULED("待补时间", 4)
 }
 
+enum class ReminderIntensity(val displayName: String) {
+    GENTLE("温和提醒"),
+    STRONG_ALARM("强提醒闹铃")
+}
+
+data class CustomReminderPoint(
+    val triggerAt: LocalDateTime,
+    val intensity: ReminderIntensity? = null,
+    val label: String = ""
+)
+
+data class ScheduledReminder(
+    val signalId: String,
+    val triggerAt: LocalDateTime,
+    val intensity: ReminderIntensity,
+    val hoursBeforeDeadline: Long?,
+    val reasonLabel: String
+)
+
 data class SubmissionInfo(
     val method: String? = null,
     val target: String? = null,
@@ -66,7 +85,8 @@ data class SignalItem(
     val fingerprint: String = "",
     val createdAt: LocalDateTime = LocalDateTime.now(),
     val updatedAt: LocalDateTime = createdAt,
-    val reminderOffsetsHours: List<Int> = DEFAULT_REMINDER_OFFSETS_HOURS
+    val reminderOffsetsHours: List<Int> = DEFAULT_REMINDER_OFFSETS_HOURS,
+    val customReminderPoints: List<CustomReminderPoint> = emptyList()
 ) {
     companion object {
         val DEFAULT_REMINDER_OFFSETS_HOURS = listOf(72, 24, 6, 2)
