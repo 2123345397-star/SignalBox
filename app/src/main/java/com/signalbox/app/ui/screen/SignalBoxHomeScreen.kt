@@ -40,6 +40,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,12 +60,16 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.signalbox.app.BuildConfig
 import com.signalbox.app.SharedImportPayload
 import com.signalbox.app.data.local.AssignmentNamingProfile
 import com.signalbox.app.service.NotificationAlertHelper
 import com.signalbox.app.service.NotificationLaunchAction
 import com.signalbox.app.ui.SignalBoxViewModel
 import com.signalbox.app.ui.SourceFilter
+import com.signalbox.app.ui.components.AppUpdateDialog
+import com.signalbox.app.update.AppUpdateManager
+import com.signalbox.app.update.InstallLaunchResult
 import com.signalbox.app.util.LocalImportMediaHelper
 import com.signalbox.app.ui.components.AssignmentNamingDialog
 import com.signalbox.app.ui.components.BentoCard
@@ -86,8 +91,12 @@ import com.signalbox.domain.model.SignalSource
 import com.signalbox.domain.model.SignalStatus
 import com.signalbox.domain.model.UrgencyLevel
 import com.signalbox.domain.parser.XiaoQPromptTemplates
+import com.signalbox.domain.service.AppUpdateRelease
+import com.signalbox.domain.service.UpdateCheckOutcome
 import com.signalbox.domain.service.UrgencyAndConflictCalculator
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -114,6 +123,7 @@ fun SignalBoxHomeScreen(
     val uiState by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
 
     var showImportSheet by remember { mutableStateOf(false) }
     var showQuickAddDialog by remember { mutableStateOf(false) }
@@ -127,6 +137,49 @@ fun SignalBoxHomeScreen(
     var pendingOpenSuspectedUpdates by remember { mutableStateOf(false) }
     var isSharedOcrRunning by remember { mutableStateOf(false) }
     var guardStatus by remember { mutableStateOf(NotificationPermissionHelper.readStatus(context)) }
+
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<AppUpdateRelease?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
+    var updateDownloadProgress by remember { mutableStateOf(0f) }
+    var downloadedUpdateApk by remember { mutableStateOf<File?>(null) }
+    var updateErrorMessage by remember { mutableStateOf<String?>(null) }
+
+    fun triggerUpdateCheck(manual: Boolean) {
+        if (isCheckingUpdate) return
+        isCheckingUpdate = true
+        scope.launch {
+            val result = AppUpdateManager.checkForUpdate()
+            isCheckingUpdate = false
+            result.onSuccess { outcome ->
+                when (outcome) {
+                    is UpdateCheckOutcome.UpdateAvailable -> {
+                        availableUpdate = outcome.release
+                        downloadedUpdateApk = null
+                        updateErrorMessage = null
+                        showUpdateDialog = true
+                    }
+
+                    UpdateCheckOutcome.UpToDate -> {
+                        if (manual) {
+                            viewModel.showFeedback("当前已是最新版本（v${BuildConfig.VERSION_NAME}）")
+                        }
+                    }
+
+                    is UpdateCheckOutcome.InvalidManifest -> {
+                        if (manual) {
+                            viewModel.showFeedback("暂未检测到可安装的新版本（${outcome.reason}）")
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                if (manual) {
+                    viewModel.showFeedback("检查更新失败：${err.localizedMessage ?: "请检查网络"}")
+                }
+            }
+        }
+    }
 
     val reminderConfigTarget = remember(reminderConfigTargetId, uiState.allSignals) {
         reminderConfigTargetId?.let { targetId ->
@@ -201,6 +254,8 @@ fun SignalBoxHomeScreen(
         ) {
             showNotificationSetupDialog = true
         }
+        // 启动后静默检测一次阿里云自托管版本清单
+        triggerUpdateCheck(manual = false)
     }
 
     LaunchedEffect(pendingSharedImport) {
@@ -495,6 +550,75 @@ fun SignalBoxHomeScreen(
                     }
                 }
             }
+
+            item(key = "app-update-footer") {
+                BentoCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !isCheckingUpdate) {
+                                if (availableUpdate != null) {
+                                    showUpdateDialog = true
+                                } else {
+                                    triggerUpdateCheck(manual = true)
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "信标箱 v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SignalBoxPalette.InkPrimary
+                            )
+                            Text(
+                                text = when {
+                                    availableUpdate != null -> "发现新版本 v${availableUpdate!!.versionName}，点击一键更新"
+                                    isCheckingUpdate -> "正在检查阿里云版本清单..."
+                                    else -> "纯本地处理 · 阿里云自托管更新"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (availableUpdate != null) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    SignalBoxPalette.InkMuted
+                                }
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (availableUpdate != null) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                SignalBoxPalette.CardMutedSurface
+                            }
+                        ) {
+                            Text(
+                                text = when {
+                                    availableUpdate != null -> "去更新"
+                                    isCheckingUpdate -> "检查中"
+                                    else -> "检查更新"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (availableUpdate != null) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    SignalBoxPalette.InkSecondary
+                                },
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -638,6 +762,62 @@ fun SignalBoxHomeScreen(
             onDismiss = {
                 showNamingDialog = false
                 namingTargetSignalId = null
+            }
+        )
+    }
+
+    val targetRelease = availableUpdate
+    if (showUpdateDialog && targetRelease != null) {
+        AppUpdateDialog(
+            release = targetRelease,
+            isDownloading = isDownloadingUpdate,
+            downloadProgress = updateDownloadProgress,
+            downloadedApk = downloadedUpdateApk,
+            errorMessage = updateErrorMessage,
+            onStartUpdate = {
+                if (isDownloadingUpdate) return@AppUpdateDialog
+                isDownloadingUpdate = true
+                updateDownloadProgress = 0f
+                updateErrorMessage = null
+                scope.launch {
+                    val downloadResult = AppUpdateManager.downloadAndVerifyApk(
+                        context = context,
+                        release = targetRelease,
+                        onProgress = { progress -> updateDownloadProgress = progress }
+                    )
+                    isDownloadingUpdate = false
+                    downloadResult.onSuccess { apkFile ->
+                        downloadedUpdateApk = apkFile
+                        val launchRes = runCatching {
+                            AppUpdateManager.launchInstaller(context, apkFile)
+                        }.getOrElse { err ->
+                            updateErrorMessage = "拉起安装器失败：${err.localizedMessage ?: "请重试"}"
+                            return@onSuccess
+                        }
+                        if (launchRes == InstallLaunchResult.NEED_UNKNOWN_SOURCES_PERMISSION) {
+                            updateErrorMessage = "已打开系统授权页，请允许「信标箱」安装未知应用后返回点击「立即安装」"
+                        }
+                    }.onFailure { err ->
+                        updateErrorMessage = err.localizedMessage ?: "下载更新失败，请重试"
+                    }
+                }
+            },
+            onInstallDownloaded = {
+                val apk = downloadedUpdateApk ?: return@AppUpdateDialog
+                val launchRes = runCatching {
+                    AppUpdateManager.launchInstaller(context, apk)
+                }.getOrElse { err ->
+                    updateErrorMessage = "拉起安装器失败：${err.localizedMessage ?: "请重试"}"
+                    return@AppUpdateDialog
+                }
+                if (launchRes == InstallLaunchResult.NEED_UNKNOWN_SOURCES_PERMISSION) {
+                    updateErrorMessage = "请先在系统设置中开启「允许来自此来源的应用」，返回后再点「立即安装」"
+                } else {
+                    updateErrorMessage = null
+                }
+            },
+            onDismiss = {
+                showUpdateDialog = false
             }
         )
     }

@@ -31,6 +31,9 @@ android {
         versionCode = 1
         versionName = "0.1.0-mvp"
 
+        buildConfigField("String", "UPDATE_BASE_URL", "\"http://47.114.104.30/signalbox/\"")
+        buildConfigField("String", "UPDATE_ALLOWED_HOST", "\"47.114.104.30\"")
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
