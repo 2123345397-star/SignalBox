@@ -1,6 +1,9 @@
 package com.signalbox.app.ui.components
 
 import android.content.ClipboardManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,6 +30,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -34,9 +42,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.signalbox.app.ui.ImportPreviewMode
 import com.signalbox.app.ui.ImportPreviewState
+import com.signalbox.app.util.LocalImportMediaHelper
 import com.signalbox.domain.model.SignalItem
 import com.signalbox.domain.model.SignalSource
 import com.signalbox.domain.parser.XiaoQPromptTemplates
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -47,16 +59,62 @@ fun ImportSignalSheet(
     preview: ImportPreviewState,
     errorMessage: String? = null,
     isSubmitting: Boolean = false,
+    isExternalOcrRunning: Boolean = false,
     onRawTextChange: (String) -> Unit,
     onCourseHintChange: (String) -> Unit,
     onSingleImportSourceChange: (SignalSource) -> Unit,
     onClearDraft: () -> Unit,
     onClipboardEmpty: () -> Unit,
+    onImportError: (String) -> Unit = {},
     onConfirmImport: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var isLocalProcessing by remember { mutableStateOf(false) }
+    val isBusy = isSubmitting || isLocalProcessing || isExternalOcrRunning
+
+    val txtPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        isLocalProcessing = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { LocalImportMediaHelper.readTextFromUri(context, uri) }
+            }
+            isLocalProcessing = false
+            result.onSuccess { content ->
+                if (content.isBlank()) {
+                    onImportError("所选 TXT 文件内容为空")
+                } else {
+                    onRawTextChange(content)
+                }
+            }.onFailure { err ->
+                onImportError(err.message ?: "TXT 文件读取失败")
+            }
+        }
+    }
+
+    val imageOcrLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        isLocalProcessing = true
+        LocalImportMediaHelper.recognizeChineseTextFromUri(
+            context = context,
+            uri = uri,
+            onSuccess = { recognized ->
+                isLocalProcessing = false
+                onRawTextChange(recognized)
+            },
+            onError = { err ->
+                isLocalProcessing = false
+                onImportError(err)
+            }
+        )
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -81,11 +139,12 @@ fun ImportSignalSheet(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (rawText.isNotBlank()) {
-                        TextButton(onClick = onClearDraft) {
+                        TextButton(onClick = onClearDraft, enabled = !isBusy) {
                             Text("清空")
                         }
                     }
                     FilledTonalButton(
+                        enabled = !isBusy,
                         onClick = {
                             val clipboard = context.getSystemService(ClipboardManager::class.java)
                             val clipText = clipboard?.primaryClip
@@ -103,6 +162,26 @@ fun ImportSignalSheet(
                     ) {
                         Text("读取剪贴板")
                     }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { txtPickerLauncher.launch(arrayOf("text/plain", "text/*")) },
+                    enabled = !isBusy,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("导入 QQ TXT")
+                }
+                OutlinedButton(
+                    onClick = { imageOcrLauncher.launch("image/*") },
+                    enabled = !isBusy,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(if (isLocalProcessing || isExternalOcrRunning) "本地识别中..." else "截图离线 OCR")
                 }
             }
 
@@ -127,7 +206,7 @@ fun ImportSignalSheet(
                 )
             }
 
-            if (preview.mode != ImportPreviewMode.XIAOQ_BATCH) {
+            if (preview.mode != ImportPreviewMode.XIAOQ_BATCH && preview.mode != ImportPreviewMode.QQ_TXT_BATCH) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -167,7 +246,7 @@ fun ImportSignalSheet(
             when (preview.mode) {
                 ImportPreviewMode.EMPTY -> {
                     Text(
-                        text = "提示：若粘贴包含“｜”的「小Q」总结文本，将自动进入批量解析；否则按单条群通知提取时间与提交要求，导入时自动执行三级去重。",
+                        text = "提示：支持粘贴「小Q」总结（含“｜”）、导入 QQ 导出 TXT 或选取截图本地离线 OCR，导入时自动执行三级去重。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -177,6 +256,27 @@ fun ImportSignalSheet(
                     if (preview.items.isEmpty()) {
                         Text(
                             text = "已检测到小Q表头格式，请继续粘贴具体事项行。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(preview.items, key = { it.id }) { item ->
+                                ImportPreviewCard(item = item)
+                            }
+                        }
+                    }
+                }
+
+                ImportPreviewMode.QQ_TXT_BATCH -> {
+                    if (preview.items.isEmpty()) {
+                        Text(
+                            text = "已识别 QQ 导出记录，但未在其中发现含作业/截止/考试/@全体的待办消息。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.tertiary
                         )
@@ -215,7 +315,7 @@ fun ImportSignalSheet(
                 }
                 Button(
                     onClick = onConfirmImport,
-                    enabled = !isSubmitting,
+                    enabled = !isBusy,
                     modifier = Modifier.weight(1.4f)
                 ) {
                     Text(
@@ -241,6 +341,11 @@ private fun PreviewModeHeader(preview: ImportPreviewState) {
         )
         ImportPreviewMode.XIAOQ_BATCH -> Triple(
             "QQ小Q 批量汇总（${preview.items.size} 条）",
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer
+        )
+        ImportPreviewMode.QQ_TXT_BATCH -> Triple(
+            "QQ TXT 批量提取（${preview.items.size} 条）",
             MaterialTheme.colorScheme.secondaryContainer,
             MaterialTheme.colorScheme.onSecondaryContainer
         )

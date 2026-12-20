@@ -59,11 +59,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.signalbox.app.SharedImportPayload
 import com.signalbox.app.data.local.AssignmentNamingProfile
 import com.signalbox.app.service.NotificationAlertHelper
 import com.signalbox.app.service.NotificationLaunchAction
 import com.signalbox.app.ui.SignalBoxViewModel
 import com.signalbox.app.ui.SourceFilter
+import com.signalbox.app.util.LocalImportMediaHelper
 import com.signalbox.app.ui.components.AssignmentNamingDialog
 import com.signalbox.app.ui.components.BentoCard
 import com.signalbox.app.ui.components.ImportSignalSheet
@@ -103,7 +105,9 @@ private data class DashboardMetrics(
 fun SignalBoxHomeScreen(
     viewModel: SignalBoxViewModel,
     pendingNotificationAction: NotificationLaunchAction? = null,
-    onConsumeNotificationAction: () -> Unit = {}
+    onConsumeNotificationAction: () -> Unit = {},
+    pendingSharedImport: SharedImportPayload? = null,
+    onConsumeSharedImport: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -121,6 +125,7 @@ fun SignalBoxHomeScreen(
     var showNamingDialog by remember { mutableStateOf(false) }
     var namingTargetSignalId by remember { mutableStateOf<String?>(null) }
     var pendingOpenSuspectedUpdates by remember { mutableStateOf(false) }
+    var isSharedOcrRunning by remember { mutableStateOf(false) }
     var guardStatus by remember { mutableStateOf(NotificationPermissionHelper.readStatus(context)) }
 
     val reminderConfigTarget = remember(reminderConfigTargetId, uiState.allSignals) {
@@ -190,11 +195,54 @@ fun SignalBoxHomeScreen(
 
     LaunchedEffect(Unit) {
         if (pendingNotificationAction == null &&
+            pendingSharedImport == null &&
             !guardStatus.listenerEnabled &&
             !NotificationPermissionHelper.isOnboardingDismissed(context)
         ) {
             showNotificationSetupDialog = true
         }
+    }
+
+    LaunchedEffect(pendingSharedImport) {
+        val payload = pendingSharedImport ?: return@LaunchedEffect
+        showQuickAddDialog = false
+        showXuexitongLoginDialog = false
+        showSuspectedUpdateDialog = false
+        showPendingMergeSheet = false
+        showNotificationSetupDialog = false
+        reminderConfigTargetId = null
+        showNamingDialog = false
+        namingTargetSignalId = null
+        pendingOpenSuspectedUpdates = false
+
+        when (payload) {
+            is SharedImportPayload.Text -> {
+                viewModel.clearImportDraft()
+                viewModel.updateImportRawText(payload.content)
+                showImportSheet = true
+                viewModel.showFeedback("已接收分享文本，请核对预览后导入")
+            }
+
+            is SharedImportPayload.Image -> {
+                viewModel.clearImportDraft()
+                showImportSheet = true
+                isSharedOcrRunning = true
+                LocalImportMediaHelper.recognizeChineseTextFromUri(
+                    context = context,
+                    uri = payload.uri,
+                    onSuccess = { recognized ->
+                        isSharedOcrRunning = false
+                        viewModel.updateImportRawText(recognized)
+                        viewModel.showFeedback("截图离线 OCR 识别完成，请确认预览后导入")
+                    },
+                    onError = { err ->
+                        isSharedOcrRunning = false
+                        viewModel.setImportError(err)
+                    }
+                )
+            }
+        }
+        onConsumeSharedImport()
     }
 
     LaunchedEffect(pendingNotificationAction) {
@@ -458,11 +506,13 @@ fun SignalBoxHomeScreen(
             preview = uiState.importPreview,
             errorMessage = uiState.importError,
             isSubmitting = uiState.isSubmitting,
+            isExternalOcrRunning = isSharedOcrRunning,
             onRawTextChange = viewModel::updateImportRawText,
             onCourseHintChange = viewModel::updateImportCourseHint,
             onSingleImportSourceChange = viewModel::updateSingleImportSource,
             onClearDraft = viewModel::clearImportDraft,
             onClipboardEmpty = { viewModel.setImportError("剪贴板为空，请先复制群通知或小Q总结") },
+            onImportError = viewModel::setImportError,
             onConfirmImport = {
                 viewModel.confirmImport { summary ->
                     showImportSheet = false

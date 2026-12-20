@@ -20,6 +20,7 @@ import com.signalbox.domain.model.SignalType
 import com.signalbox.domain.model.SubmissionInfo
 import com.signalbox.domain.parser.ChineseDateTimeParser
 import com.signalbox.domain.parser.ParsedDeadline
+import com.signalbox.domain.parser.QqTxtExportParser
 import com.signalbox.domain.parser.SignalTextParser
 import com.signalbox.domain.parser.TextNormalizer
 import com.signalbox.domain.parser.XiaoQBatchParser
@@ -52,6 +53,7 @@ enum class SourceFilter(val label: String, val source: SignalSource?) {
 enum class ImportPreviewMode {
     EMPTY,
     XIAOQ_BATCH,
+    QQ_TXT_BATCH,
     SINGLE_TEXT
 }
 
@@ -115,6 +117,7 @@ class SignalBoxViewModel(
     private val scheduleXuexitongSync: () -> Unit = {},
     private val cancelXuexitongSync: () -> Unit = {},
     private val xiaoQBatchParser: XiaoQBatchParser = XiaoQBatchParser(),
+    private val qqTxtExportParser: QqTxtExportParser = QqTxtExportParser(),
     private val signalTextParser: SignalTextParser = SignalTextParser()
 ) : ViewModel() {
 
@@ -618,27 +621,43 @@ class SignalBoxViewModel(
 
         val now = LocalDateTime.now()
         val cleanHint = courseHint.trim()
-        return if (xiaoQBatchParser.isLikelyXiaoQOutput(trimmed)) {
-            val batchItems = xiaoQBatchParser.parse(
-                clipboardText = trimmed,
-                referenceTime = now,
-                courseOrGroupHint = cleanHint
-            )
-            ImportPreviewState(
-                mode = ImportPreviewMode.XIAOQ_BATCH,
-                items = batchItems
-            )
-        } else {
-            val single = signalTextParser.parseRawText(
-                rawText = trimmed,
-                source = singleSource,
-                courseOrGroupHint = cleanHint,
-                referenceTime = now
-            )
-            ImportPreviewState(
-                mode = ImportPreviewMode.SINGLE_TEXT,
-                items = listOf(single)
-            )
+        return when {
+            xiaoQBatchParser.isLikelyXiaoQOutput(trimmed) -> {
+                val batchItems = xiaoQBatchParser.parse(
+                    clipboardText = trimmed,
+                    referenceTime = now,
+                    courseOrGroupHint = cleanHint
+                )
+                ImportPreviewState(
+                    mode = ImportPreviewMode.XIAOQ_BATCH,
+                    items = batchItems
+                )
+            }
+
+            qqTxtExportParser.isLikelyQqExport(trimmed) -> {
+                val txtItems = qqTxtExportParser.parse(
+                    text = trimmed,
+                    courseOrGroupHint = cleanHint,
+                    fallbackReferenceTime = now
+                )
+                ImportPreviewState(
+                    mode = ImportPreviewMode.QQ_TXT_BATCH,
+                    items = txtItems
+                )
+            }
+
+            else -> {
+                val single = signalTextParser.parseRawText(
+                    rawText = trimmed,
+                    source = singleSource,
+                    courseOrGroupHint = cleanHint,
+                    referenceTime = now
+                )
+                ImportPreviewState(
+                    mode = ImportPreviewMode.SINGLE_TEXT,
+                    items = listOf(single)
+                )
+            }
         }
     }
 

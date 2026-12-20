@@ -16,7 +16,10 @@ captures/
 
 # Local Multi-AI Runner & Agent State (NEVER commit)
 /.local-runner/
+/.local-tools/
 /.agents/
+/dist/
+/Microsoft/
 
 # Keystores & Signing Secrets (NEVER commit)
 *.jks
