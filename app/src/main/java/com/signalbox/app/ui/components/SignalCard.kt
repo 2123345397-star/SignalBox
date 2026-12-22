@@ -1,10 +1,12 @@
 package com.signalbox.app.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,6 +27,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.signalbox.app.data.xuexitong.XuexitongSyncClient
 import com.signalbox.app.ui.theme.SignalBoxPalette
 import com.signalbox.domain.model.SignalItem
 import com.signalbox.domain.model.SignalStatus
@@ -57,6 +64,21 @@ fun formatSignalDeadline(item: SignalItem, now: LocalDateTime = LocalDateTime.no
     return item.deadlineText?.takeIf { it.isNotBlank() } ?: "待补充截止时间"
 }
 
+/**
+ * 仅对未完成卡片提取已校验的超星学习通 HTTPS 作业直达链接。
+ */
+fun extractXuexitongHomeworkUrl(item: SignalItem): String? {
+    if (item.status == SignalStatus.COMPLETED) return null
+    val raw = item.submissionInfo.target?.trim().orEmpty()
+    if (raw.isBlank()) return null
+    val upgraded = if (raw.startsWith("http://", ignoreCase = true)) {
+        "https://" + raw.substring(7)
+    } else {
+        raw
+    }
+    return upgraded.takeIf { XuexitongSyncClient.isAllowedChaoxingHttpsUrl(it) }
+}
+
 @Composable
 fun SignalCard(
     item: SignalItem,
@@ -68,9 +90,11 @@ fun SignalCard(
     onFixTruncation: () -> Unit,
     onConfigureReminders: () -> Unit = {},
     onOpenNamingTool: () -> Unit = {},
+    onOpenHomework: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val isCompleted = item.status == SignalStatus.COMPLETED
+    var expanded by remember(item.id) { mutableStateOf(false) }
     val urgency = UrgencyAndConflictCalculator.classifyUrgency(item, now)
     val isHighUrgency = !isCompleted && (urgency == UrgencyLevel.OVERDUE || urgency == UrgencyLevel.CRITICAL_24H)
     val upcomingReminderCount = if (isCompleted) {
@@ -81,26 +105,18 @@ fun SignalCard(
     val isReminderMuted = item.reminderOffsetsHours.isEmpty() && item.customReminderPoints.isEmpty()
 
     val containerColor = when {
-        isCompleted -> SignalBoxPalette.CardMutedSurface
-        hasConflict -> Color(0xFFFFFAFB)
-        else -> SignalBoxPalette.CardSurface
+        isCompleted -> SignalBoxPalette.GlassMutedSurface
+        hasConflict -> Color(0xD9FFF5F7)
+        else -> SignalBoxPalette.GlassSurface
     }
     val borderColor = when {
-        isCompleted -> SignalBoxPalette.CardBorder.copy(alpha = 0.75f)
-        hasConflict -> MaterialTheme.colorScheme.error.copy(alpha = 0.42f)
-        isHighUrgency -> MaterialTheme.colorScheme.error.copy(alpha = 0.24f)
-        else -> SignalBoxPalette.CardBorder
+        isCompleted -> Color.White.copy(alpha = 0.55f)
+        hasConflict -> MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+        isHighUrgency -> MaterialTheme.colorScheme.error.copy(alpha = 0.28f)
+        else -> Color.White.copy(alpha = 0.88f)
     }
 
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = containerColor),
-        elevation = CardDefaults.cardElevation(
-            defaultElevation = if (isCompleted) 0.dp else 1.dp
-        ),
-        border = BorderStroke(1.dp, borderColor)
-    ) {
+    val cardContent: @Composable ColumnScope.() -> Unit = {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 15.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -292,10 +308,46 @@ fun SignalCard(
                     text = summaryText,
                     style = MaterialTheme.typography.bodySmall,
                     color = SignalBoxPalette.InkMuted,
-                    maxLines = 1,
+                    maxLines = if (expanded) 4 else 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = SignalBoxPalette.GlassMutedSurface,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.72f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "智能整理内容",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = summaryText.ifBlank { item.title },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SignalBoxPalette.InkPrimary
+                        )
+                        val rawClean = item.rawContent.trim()
+                        if (rawClean.isNotBlank() && rawClean != summaryText) {
+                            Text(
+                                text = "原始消息：$rawClean",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SignalBoxPalette.InkSecondary
+                            )
+                        }
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(4.dp))
@@ -305,6 +357,34 @@ fun SignalCard(
                 horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (onOpenHomework != null) {
+                    TextButton(
+                        onClick = onOpenHomework,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "去作业",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = { expanded = !expanded },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = if (expanded) "收起" else "详情",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = SignalBoxPalette.InkSecondary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
                 TextButton(
                     onClick = onOpenNamingTool,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
@@ -355,6 +435,19 @@ fun SignalCard(
             }
         }
     }
+
+    val cardClickAction: () -> Unit = onOpenHomework ?: { expanded = !expanded }
+    Card(
+        onClick = cardClickAction,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+        elevation = CardDefaults.cardElevation(
+            defaultElevation = if (isCompleted) 0.dp else 1.dp
+        ),
+        border = BorderStroke(1.dp, borderColor),
+        content = cardContent
+    )
 }
 
 @Composable

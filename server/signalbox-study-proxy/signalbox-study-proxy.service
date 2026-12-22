@@ -1,0 +1,18 @@
+[Unit]
+Description=SignalBox Study Companion GLM-4-Flash Proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nobody
+EnvironmentFile=/etc/signalbox-ai.env
+ExecStart=/usr/bin/python3 /opt/SignalBox/study-proxy/proxy.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

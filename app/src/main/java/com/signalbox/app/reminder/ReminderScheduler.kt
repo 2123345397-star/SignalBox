@@ -12,8 +12,14 @@ import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import com.signalbox.app.MainActivity
+import com.signalbox.app.data.local.ReminderPreferences
 import com.signalbox.app.util.NotificationPermissionHelper
 import com.signalbox.domain.model.ReminderIntensity
 import com.signalbox.domain.model.SignalItem
@@ -30,6 +36,7 @@ object ReminderScheduler {
 
     const val CHANNEL_GENTLE_REMINDERS = "signalbox_gentle_reminders"
     const val CHANNEL_STRONG_ALARMS = "signalbox_strong_alarms"
+    const val CHANNEL_STRONG_POPUP = "signalbox_strong_popup"
 
     const val ACTION_TRIGGER_REMINDER = "com.signalbox.app.action.TRIGGER_REMINDER"
     const val ACTION_MARK_COMPLETED_FROM_NOTIFICATION =
@@ -136,8 +143,66 @@ object ReminderScheduler {
             }
         }
 
+        val strongPopupChannel = NotificationChannel(
+            CHANNEL_STRONG_POPUP,
+            "QQ式弹窗提醒",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "高优先级顶部横幅弹窗提醒，配合轻震动提示"
+            setSound(null, null)
+            enableVibration(false)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+
         runCatching { manager.createNotificationChannel(gentleChannel) }
         runCatching { manager.createNotificationChannel(strongChannel) }
+        runCatching { manager.createNotificationChannel(strongPopupChannel) }
+    }
+
+    fun vibrateOnce(context: Context, durationMs: Long = 180L) {
+        runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator != null && vibrator.hasVibrator()) {
+                vibrator.vibrate(
+                    VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE)
+                )
+            }
+        }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    fun sendTestPopupReminder(context: Context, prefs: ReminderPreferences) {
+        ensureReminderChannels(context)
+        if (prefs.vibrateEnabled) {
+            vibrateOnce(context, 180L)
+        }
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            context,
+            99_001,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val modeLabel = prefs.deliveryMode.label
+        val notification = NotificationCompat.Builder(context, CHANNEL_STRONG_POPUP)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("信标箱 · 测试弹窗提醒")
+            .setContentText("当前模式：$modeLabel${if (prefs.vibrateEnabled) "（已震动一下）" else "（静音无震动）"}")
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setContentIntent(contentPendingIntent)
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(99_001, notification) }
     }
 
     fun notificationIdFor(signalId: String, intensity: ReminderIntensity): Int {

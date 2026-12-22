@@ -25,12 +25,50 @@ class NotificationTextExtractor {
         val AT_MENTION_KEYWORDS = listOf("@全体成员", "@所有人", "@我", "[有人@我]")
 
         val SIGNAL_KEYWORDS = listOf(
-            "截止", "作业", "实验", "提交", "上交", "发邮箱", "发到邮箱",
-            "之前", "DDL", "ddl", "考试", "测验", "报名", "改时间",
-            "调课", "补交", "延期", "报告", "论文", "答辩", "签到", "命名"
+            "截止", "实验报告", "交作业", "提交", "上交", "发邮箱", "发到邮箱",
+            "DDL", "ddl", "考试", "测验", "报名", "改时间",
+            "调课", "补交", "延期", "论文", "答辩", "命名"
         )
 
+        private val contextualTopicKeywords = listOf("作业", "实验", "报告", "签到")
+        private val actionCueKeywords = listOf(
+            "交", "发", "填", "传", "上传", "完成", "截止", "之前", "前", "到",
+            "请", "各位", "通知", "提醒", "要求", "记得", "必须", "明天", "今晚", "本周", "下周"
+        )
+        private val casualChatterRegex = Regex(
+            """(写完[了没吗]|做完[了没吗]|借我|抄一下|发我一份|发我下|吃什么|吃啥|打游戏|在吗|哈哈哈|收到|好的|谢谢)"""
+        )
+        private val msgCountPrefixRegex = Regex("""^\[(?:\d+条|有人@我|\d+条新消息)]\s*""")
+        private val senderPrefixRegex = Regex("""^([^\s:：@\[\]【】]{1,12})\s*[:：]\s*""")
+        private val reservedPrefixKeywords = setOf(
+            "通知", "提醒", "重要", "截止", "时间", "命名", "格式", "要求", "提交",
+            "作业", "实验", "考试", "报名", "地址", "备注", "邮箱", "地点", "科目", "课程", "ddl", "DDL"
+        )
+        private val placeholderOnlyRegex = Regex("""^(\[(图片|语音|视频|表情|动画表情|红包|转账|通话|位置|文件|链接)]|对方正在输入\.*|\s)+$""")
+
         private val truncationSuffixes = listOf("...", "…", "⋯", "查看全部", "展开全文")
+
+        fun isPlaceholderOnly(text: String): Boolean {
+            val t = text.trim()
+            return t.length < 4 || placeholderOnlyRegex.matches(t)
+        }
+
+        /**
+         * 去除 QQ/微信群消息前的发送者昵称或条数标签（如 “[2条]张三: ”），保留正文与 @ 提醒。
+         */
+        fun stripSenderPrefix(text: String): String {
+            var cleaned = text.trim()
+            cleaned = msgCountPrefixRegex.replace(cleaned, "").trim()
+            val match = senderPrefixRegex.find(cleaned)
+            if (match != null) {
+                val candidate = match.groupValues[1].trim()
+                val looksReserved = reservedPrefixKeywords.any { candidate.contains(it, ignoreCase = true) }
+                if (!looksReserved) {
+                    cleaned = cleaned.substring(match.range.last + 1).trim()
+                }
+            }
+            return cleaned
+        }
     }
 
     fun extract(payload: NotificationPayload): NotificationExtraction {
@@ -43,7 +81,7 @@ class NotificationTextExtractor {
             truncationAssessment = TruncationAssessment(isSuspected = false)
         )
 
-        val (effectiveText, usedField) = when {
+        val (rawEffective, usedField) = when {
             !payload.extraBigText.isNullOrBlank() -> payload.extraBigText.trim() to "EXTRA_BIG_TEXT"
             payload.extraMessages.any { it.isNotBlank() } -> {
                 payload.extraMessages.filter { it.isNotBlank() }.joinToString("\n").trim() to "EXTRA_MESSAGES"
@@ -52,13 +90,42 @@ class NotificationTextExtractor {
             else -> "" to "NONE"
         }
 
+        val cleanedLines = rawEffective.lines()
+            .map { stripSenderPrefix(it) }
+            .filter { it.isNotBlank() && !isPlaceholderOnly(it) }
+        val effectiveText = cleanedLines.joinToString("\n").trim()
+        if (effectiveText.isBlank()) {
+            return NotificationExtraction(
+                source = source,
+                effectiveText = "",
+                usedField = usedField,
+                isRelevantSignal = false,
+                matchedKeywords = emptyList(),
+                truncationAssessment = TruncationAssessment(isSuspected = false)
+            )
+        }
+
         // @提及标记可能出现在标题（如“[有人@我] 计科2401班群”），业务关键词仅在正文匹配以防群名误触闲聊
         val combinedText = "${payload.title}\n$effectiveText"
         val matchedAt = AT_MENTION_KEYWORDS.filter { combinedText.contains(it, ignoreCase = true) }
-        val matchedSignal = SIGNAL_KEYWORDS.filter { effectiveText.contains(it, ignoreCase = true) }
+        val matchedStrong = SIGNAL_KEYWORDS.filter { effectiveText.contains(it, ignoreCase = true) }
+        val matchedContextual = contextualTopicKeywords.filter { effectiveText.contains(it, ignoreCase = true) }
+        val hasDeadline = ChineseDateTimeParser.parse(effectiveText, payload.receivedAt) != null
+        val hasActionCue = actionCueKeywords.any { effectiveText.contains(it, ignoreCase = true) }
+        val looksCasual = casualChatterRegex.containsMatchIn(effectiveText) && !hasDeadline &&
+            !matchedAt.any { it == "@全体成员" || it == "@所有人" }
+
+        val contextualQualified = matchedContextual.isNotEmpty() && !looksCasual && (hasDeadline || hasActionCue)
+        val matchedSignal = (matchedStrong + if (contextualQualified) matchedContextual else emptyList()).distinct()
         val allMatched = (matchedAt + matchedSignal).distinct()
 
-        val isRelevant = matchedAt.isNotEmpty() || matchedSignal.isNotEmpty()
+        val isRelevant = when {
+            matchedAt.any { it == "@全体成员" || it == "@所有人" || it == "[有人@我]" } -> true
+            looksCasual -> false
+            matchedStrong.isNotEmpty() || contextualQualified -> true
+            matchedAt.isNotEmpty() && (hasDeadline || hasActionCue) -> true
+            else -> false
+        }
         val truncation = if (isRelevant) {
             detectTruncation(
                 effectiveText = effectiveText,

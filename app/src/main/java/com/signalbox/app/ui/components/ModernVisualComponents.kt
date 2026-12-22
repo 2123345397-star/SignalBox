@@ -1,7 +1,14 @@
 package com.signalbox.app.ui.components
 
 import android.graphics.Bitmap
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -9,6 +16,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -17,19 +25,26 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
@@ -51,9 +66,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.signalbox.app.ui.theme.SignalBoxPalette
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 private val NEUMORPHIC_SHADOW_ALPHAS = floatArrayOf(0.38f, 0.24f, 0.15f, 0.09f, 0.04f)
 
@@ -84,6 +102,7 @@ private fun createDeterministicNoiseBitmap(tileSize: Int = 128): ImageBitmap {
 fun MeshGradientHeroCard(
     pendingCount: Int,
     urgentCount: Int,
+    onSettingsClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(24.dp)
@@ -170,13 +189,33 @@ fun MeshGradientHeroCard(
             .padding(horizontal = 22.dp, vertical = 20.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "信标箱 · SignalBox",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.3).sp,
-                color = SignalBoxPalette.InkPrimary
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    onClick = onSettingsClick,
+                    shape = CircleShape,
+                    color = Color.White.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.90f)),
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "⚙",
+                            fontSize = 18.sp,
+                            color = SignalBoxPalette.InkPrimary
+                        )
+                    }
+                }
+                Text(
+                    text = "信标箱 · SignalBox",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.3).sp,
+                    color = SignalBoxPalette.InkPrimary
+                )
+            }
 
             Text(
                 text = "过滤群聊噪音，只留要紧 DDL",
@@ -241,12 +280,56 @@ private fun HeroStatusCapsule(
 }
 
 /**
- * Pure white Bento Grid tile with soft elevation and delicate highlight/gray border.
+ * Subtle luminous ambient backdrop giving translucent Apple frosted glass cards real depth.
+ */
+@Composable
+fun AppleFrostedBackdrop(
+    modifier: Modifier = Modifier,
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    content: @Composable BoxScope.() -> Unit
+) {
+    val base = if (darkTheme) Color(0xFF0E131B) else SignalBoxPalette.CanvasBackground
+    val c1 = if (darkTheme) Color(0xFF1B2B4F).copy(alpha = 0.65f) else SignalBoxPalette.AmbientTopStart.copy(alpha = 0.78f)
+    val c2 = if (darkTheme) Color(0xFF2B204A).copy(alpha = 0.52f) else SignalBoxPalette.AmbientTopEnd.copy(alpha = 0.70f)
+    val c3 = if (darkTheme) Color(0xFF123638).copy(alpha = 0.45f) else SignalBoxPalette.AmbientBottom.copy(alpha = 0.65f)
+
+    Box(
+        modifier = modifier.drawBehind {
+            drawRect(color = base)
+            val maxDim = size.maxDimension.coerceAtLeast(1f)
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(c1, Color.Transparent),
+                    center = Offset(size.width * 0.12f, size.height * 0.06f),
+                    radius = maxDim * 0.68f
+                )
+            )
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(c2, Color.Transparent),
+                    center = Offset(size.width * 0.92f, size.height * 0.18f),
+                    radius = maxDim * 0.62f
+                )
+            )
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(c3, Color.Transparent),
+                    center = Offset(size.width * 0.55f, size.height * 0.90f),
+                    radius = maxDim * 0.68f
+                )
+            )
+        },
+        content = content
+    )
+}
+
+/**
+ * Translucent Apple frosted glass Bento tile with specular hairline border and soft elevation.
  */
 @Composable
 fun BentoCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 20.dp,
+    cornerRadius: Dp = 22.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -260,19 +343,26 @@ fun BentoCard(
     Box(
         modifier = modifier
             .shadow(
-                elevation = 4.dp,
+                elevation = 8.dp,
                 shape = shape,
-                ambientColor = SignalBoxPalette.SoftShadowTint.copy(alpha = 0.22f),
+                ambientColor = SignalBoxPalette.SoftShadowTint.copy(alpha = 0.18f),
                 spotColor = SignalBoxPalette.SoftShadowTint.copy(alpha = 0.14f)
             )
             .clip(shape)
-            .background(SignalBoxPalette.CardSurface)
+            .background(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.84f),
+                        SignalBoxPalette.GlassSurface
+                    )
+                )
+            )
             .border(
                 width = 1.dp,
                 brush = Brush.linearGradient(
                     colors = listOf(
-                        SignalBoxPalette.CardHighlightBorder,
-                        SignalBoxPalette.CardBorder
+                        Color.White.copy(alpha = 0.94f),
+                        SignalBoxPalette.GlassBorderBottom
                     )
                 ),
                 shape = shape
@@ -527,5 +617,215 @@ fun ScrollDrivenRevealCard(
         }
     ) {
         content()
+    }
+}
+
+/**
+ * 交错淡入 (Staggered Fade In) + 物理弹簧模型（inertia / damping / bounce）：
+ * 列表项按 index * 100ms 延迟从下方滑入并淡入。
+ */
+@Composable
+fun StaggeredSpringItem(
+    index: Int,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay((index.coerceAtMost(8)) * 100L)
+        visible = true
+    }
+
+    val alpha by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 260f),
+        label = "staggerAlpha"
+    )
+    val offsetY by animateFloatAsState(
+        targetValue = if (visible) 0f else 48f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 300f),
+        label = "staggerOffsetY"
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (visible) 1f else 0.95f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
+        label = "staggerScale"
+    )
+
+    Box(
+        modifier = modifier.graphicsLayer {
+            this.alpha = alpha
+            translationY = offsetY
+            scaleX = scale
+            scaleY = scale
+        }
+    ) {
+        content()
+    }
+}
+
+/**
+ * 丝滑状态开关 (Spring Toggle Switch)：
+ * 白色圆形滑块带弹簧物理位移与按压回弹，背景从灰色平滑过渡至苹果绿 (#34C759)。
+ */
+@Composable
+fun SignalSpringSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    val isDark = isSystemInDarkTheme()
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    val trackColor by animateColorAsState(
+        targetValue = when {
+            checked -> Color(0xFF34C759)
+            isDark -> Color(0xFF3E4554)
+            else -> Color(0xFFD1D5DB)
+        },
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = 380f),
+        label = "switchTrackColor"
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 21.dp else 3.dp,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 460f),
+        label = "switchThumbOffset"
+    )
+    val thumbWidth by animateDpAsState(
+        targetValue = if (isPressed) 30.dp else 26.dp,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f),
+        label = "switchThumbWidth"
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.95f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f),
+        label = "switchPressScale"
+    )
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+                alpha = if (enabled) 1f else 0.5f
+            }
+            .size(width = 50.dp, height = 32.dp)
+            .clip(CircleShape)
+            .background(trackColor)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                role = Role.Switch
+            ) { onCheckedChange(!checked) },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        val effectiveOffset = if (isPressed && checked) thumbOffset - 4.dp else thumbOffset
+        Box(
+            modifier = Modifier
+                .offset(x = effectiveOffset)
+                .size(width = thumbWidth, height = 26.dp)
+                .shadow(elevation = 3.dp, shape = CircleShape)
+                .clip(CircleShape)
+                .background(Color.White)
+        )
+    }
+}
+
+/**
+ * 骨架屏加载状态 (Skeleton Loader)：
+ * 圆形头像占位符 + 右侧两行标题占位符 + 下方三行正文占位符，带持续脉冲闪烁效果。
+ */
+@Composable
+fun SignalSkeletonCard(
+    modifier: Modifier = Modifier
+) {
+    val isDark = isSystemInDarkTheme()
+    val transition = rememberInfiniteTransition(label = "skeletonPulse")
+    val pulseAlpha by transition.animateFloat(
+        initialValue = 0.42f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "skeletonAlpha"
+    )
+    val blockColor = if (isDark) Color(0xFF2B3344) else Color(0xFFE2E8F0)
+    val cardBg = if (isDark) Color(0xFF1A1F2B) else Color.White
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = cardBg,
+        shadowElevation = 2.dp,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+                .alpha(pulseAlpha),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // 圆形头像占位符
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(blockColor)
+                )
+                // 右侧两行标题占位符
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.68f)
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(blockColor)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.42f)
+                            .height(11.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(blockColor)
+                    )
+                }
+            }
+            // 下方三行正文占位符
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.95f)
+                        .height(11.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(blockColor)
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.84f)
+                        .height(11.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(blockColor)
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.56f)
+                        .height(11.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(blockColor)
+                )
+            }
+        }
     }
 }

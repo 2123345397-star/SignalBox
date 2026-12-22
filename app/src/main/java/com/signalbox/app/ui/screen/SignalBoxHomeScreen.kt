@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,12 +63,16 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.signalbox.app.BuildConfig
 import com.signalbox.app.SharedImportPayload
+import com.signalbox.app.SignalBoxApp
 import com.signalbox.app.data.local.AssignmentNamingProfile
 import com.signalbox.app.service.NotificationAlertHelper
 import com.signalbox.app.service.NotificationLaunchAction
+import com.signalbox.app.service.SignalNotificationListenerService
 import com.signalbox.app.ui.SignalBoxViewModel
 import com.signalbox.app.ui.SourceFilter
+import com.signalbox.app.ui.components.AppleFrostedBackdrop
 import com.signalbox.app.ui.components.AppUpdateDialog
+import com.signalbox.app.ui.components.StudyAssistantSettingsDialog
 import com.signalbox.app.update.AppUpdateManager
 import com.signalbox.app.update.InstallLaunchResult
 import com.signalbox.app.util.LocalImportMediaHelper
@@ -82,15 +87,17 @@ import com.signalbox.app.ui.components.QuickAddDialog
 import com.signalbox.app.ui.components.ReminderConfigDialog
 import com.signalbox.app.ui.components.ScrollDrivenRevealCard
 import com.signalbox.app.ui.components.SignalCard
+import com.signalbox.app.ui.components.SignalSkeletonCard
+import com.signalbox.app.ui.components.StaggeredSpringItem
 import com.signalbox.app.ui.components.SuspectedUpdateDialog
 import com.signalbox.app.ui.components.XuexitongLoginDialog
+import com.signalbox.app.ui.components.extractXuexitongHomeworkUrl
 import com.signalbox.app.ui.theme.SignalBoxPalette
 import com.signalbox.app.util.NotificationGuardStatus
 import com.signalbox.app.util.NotificationPermissionHelper
 import com.signalbox.domain.model.SignalSource
 import com.signalbox.domain.model.SignalStatus
 import com.signalbox.domain.model.UrgencyLevel
-import com.signalbox.domain.parser.XiaoQPromptTemplates
 import com.signalbox.domain.service.AppUpdateRelease
 import com.signalbox.domain.service.UpdateCheckOutcome
 import com.signalbox.domain.service.UrgencyAndConflictCalculator
@@ -125,10 +132,17 @@ fun SignalBoxHomeScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val updateUiState by viewModel.updateUiState.collectAsState()
+    val app = context.applicationContext as SignalBoxApp
+    val studyAssistantSettings by app.studyAssistantStore.settingsState.collectAsState()
+    val studyHistoryEntries by app.studyHistoryStore.historyState.collectAsState()
+    val reminderPreferences by app.reminderPreferencesStore.settingsState.collectAsState()
 
     var showImportSheet by remember { mutableStateOf(false) }
     var showQuickAddDialog by remember { mutableStateOf(false) }
     var showXuexitongLoginDialog by remember { mutableStateOf(false) }
+    var xuexitongBrowseMode by remember { mutableStateOf(false) }
+    var xuexitongInitialBrowseUrl by remember { mutableStateOf<String?>(null) }
+    var showStudyAssistantSettingsDialog by remember { mutableStateOf(false) }
     var showSuspectedUpdateDialog by remember { mutableStateOf(false) }
     var showPendingMergeSheet by remember { mutableStateOf(false) }
     var showNotificationSetupDialog by remember { mutableStateOf(false) }
@@ -164,7 +178,7 @@ fun SignalBoxHomeScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 val refreshed = NotificationPermissionHelper.readStatus(context)
                 guardStatus = refreshed
-                if (refreshed.listenerEnabled) {
+                if (refreshed.listenerEnabled && !SignalNotificationListenerService.isConnected) {
                     NotificationPermissionHelper.requestListenerRebind(context)
                 }
             }
@@ -326,10 +340,11 @@ fun SignalBoxHomeScreen(
         }
     }
 
-    Scaffold(
-        containerColor = SignalBoxPalette.CanvasBackground,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
-    ) { innerPadding ->
+    AppleFrostedBackdrop(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        ) { innerPadding ->
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -339,11 +354,14 @@ fun SignalBoxHomeScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item(key = "hero-header") {
-                MeshGradientHeroCard(
-                    pendingCount = metrics.pendingCount,
-                    urgentCount = metrics.urgentCount,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
+                StaggeredSpringItem(index = 0) {
+                    MeshGradientHeroCard(
+                        pendingCount = metrics.pendingCount,
+                        urgentCount = metrics.urgentCount,
+                        onSettingsClick = { showStudyAssistantSettingsDialog = true },
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                }
             }
 
             item(key = "bento-dashboard") {
@@ -356,7 +374,11 @@ fun SignalBoxHomeScreen(
                     activeConflictCount = metrics.activeConflictCount,
                     suspectedUpdateCount = uiState.suspectedUpdates.size,
                     pendingMergeCount = uiState.pendingConfirms.size,
-                    onLoginClick = { showXuexitongLoginDialog = true },
+                    onLoginClick = {
+                        xuexitongBrowseMode = false
+                        xuexitongInitialBrowseUrl = null
+                        showXuexitongLoginDialog = true
+                    },
                     onSyncNowClick = {
                         viewModel.syncXuexitongNow { summary ->
                             when {
@@ -394,6 +416,18 @@ fun SignalBoxHomeScreen(
                 )
             }
 
+            item(key = "xuexitong-browse-card") {
+                XuexitongBrowseCard(
+                    isXuexitongConnected = uiState.isXuexitongConnected,
+                    onClick = {
+                        xuexitongBrowseMode = true
+                        xuexitongInitialBrowseUrl = null
+                        showXuexitongLoginDialog = true
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+
             if (uiState.suspectedUpdates.isNotEmpty() && uiState.pendingConfirms.isNotEmpty()) {
                 item(key = "pending-review-dual-shortcut") {
                     DualReviewShortcutStrip(
@@ -424,16 +458,6 @@ fun SignalBoxHomeScreen(
                         viewModel.clearQuickAddError()
                         showQuickAddDialog = true
                     },
-                    onCopyXiaoQPromptClick = {
-                        val clipboard = context.getSystemService(ClipboardManager::class.java)
-                        clipboard?.setPrimaryClip(
-                            ClipData.newPlainText(
-                                "小Q总结指令",
-                                XiaoQPromptTemplates.DEFAULT_3_DAY_PROMPT
-                            )
-                        )
-                        viewModel.showFeedback("已复制小Q近3天总结指令，去 QQ 群粘贴即可")
-                    },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                 )
             }
@@ -459,65 +483,93 @@ fun SignalBoxHomeScreen(
                 )
             }
 
-            if (uiState.visibleSignals.isEmpty()) {
+            if (!uiState.hasLoadedInitialData || (uiState.isSyncingXuexitong && uiState.visibleSignals.isEmpty())) {
+                items(3, key = { "skeleton-$it" }) { idx ->
+                    StaggeredSpringItem(index = idx) {
+                        SignalSkeletonCard(modifier = Modifier.padding(horizontal = 16.dp))
+                    }
+                }
+            } else if (uiState.visibleSignals.isEmpty()) {
                 item(key = "empty-state-card") {
-                    BentoCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                    ) {
-                        Column(
+                    StaggeredSpringItem(index = 0) {
+                        BentoCard(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = 34.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                .padding(horizontal = 16.dp)
                         ) {
-                            Text(
-                                text = "当前筛选下暂无待办",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = SignalBoxPalette.InkPrimary
-                            )
-                            Text(
-                                text = "使用上方「导入 / 小Q」或「极速添加」录入重要 DDL",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SignalBoxPalette.InkMuted
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 34.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (uiState.isXuexitongConnected && uiState.selectedFilter == SourceFilter.ALL) {
+                                        "学习通已同步，暂无待办事项"
+                                    } else {
+                                        "当前筛选下暂无待办"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SignalBoxPalette.InkPrimary
+                                )
+                                Text(
+                                    text = if (uiState.isXuexitongConnected && uiState.selectedFilter == SourceFilter.ALL) {
+                                        "已自动清理演示数据，有新作业或群通知时会自动出现"
+                                    } else {
+                                        "使用上方「导入 / 小Q」或「极速添加」录入重要 DDL"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SignalBoxPalette.InkMuted
+                                )
+                            }
                         }
                     }
                 }
             } else {
-                items(uiState.visibleSignals, key = { it.id }) { item ->
-                    ScrollDrivenRevealCard(
-                        itemKey = item.id,
-                        listState = listState,
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    ) {
-                        SignalCard(
-                            item = item,
-                            now = uiState.currentNow,
-                            hasConflict = item.id in uiState.conflictIds,
-                            conflictDescription = uiState.conflictDescriptions[item.id],
-                            onToggleComplete = { viewModel.toggleSignalCompleted(item.id) },
-                            onDelete = { viewModel.deleteSignal(item.id) },
-                            onFixTruncation = {
-                                cancelSharedOcr()
-                                viewModel.clearImportDraft()
-                                viewModel.updateImportCourseHint(item.courseOrGroup)
-                                if (item.primarySource == SignalSource.QQ || item.primarySource == SignalSource.WECHAT) {
-                                    viewModel.updateSingleImportSource(item.primarySource)
-                                }
-                                showImportSheet = true
-                            },
-                            onConfigureReminders = {
-                                reminderConfigTargetId = item.id
-                            },
-                            onOpenNamingTool = {
-                                namingTargetSignalId = item.id
-                                showNamingDialog = true
+                itemsIndexed(uiState.visibleSignals, key = { _, it -> it.id }) { idx, item ->
+                    StaggeredSpringItem(index = idx) {
+                        ScrollDrivenRevealCard(
+                            itemKey = item.id,
+                            listState = listState,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        ) {
+                            val homeworkUrl = remember(item.id, item.status, item.submissionInfo.target) {
+                                extractXuexitongHomeworkUrl(item)
                             }
-                        )
+                            SignalCard(
+                                item = item,
+                                now = uiState.currentNow,
+                                hasConflict = item.id in uiState.conflictIds,
+                                conflictDescription = uiState.conflictDescriptions[item.id],
+                                onToggleComplete = { viewModel.toggleSignalCompleted(item.id) },
+                                onDelete = { viewModel.deleteSignal(item.id) },
+                                onFixTruncation = {
+                                    cancelSharedOcr()
+                                    viewModel.clearImportDraft()
+                                    viewModel.updateImportCourseHint(item.courseOrGroup)
+                                    if (item.primarySource == SignalSource.QQ || item.primarySource == SignalSource.WECHAT) {
+                                        viewModel.updateSingleImportSource(item.primarySource)
+                                    }
+                                    showImportSheet = true
+                                },
+                                onConfigureReminders = {
+                                    reminderConfigTargetId = item.id
+                                },
+                                onOpenNamingTool = {
+                                    namingTargetSignalId = item.id
+                                    showNamingDialog = true
+                                },
+                                onOpenHomework = homeworkUrl?.let { targetUrl ->
+                                    {
+                                        xuexitongBrowseMode = true
+                                        xuexitongInitialBrowseUrl = targetUrl
+                                        showXuexitongLoginDialog = true
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -592,6 +644,7 @@ fun SignalBoxHomeScreen(
             }
         }
     }
+    }
 
     if (showImportSheet) {
         ImportSignalSheet(
@@ -605,6 +658,8 @@ fun SignalBoxHomeScreen(
             isLargeImportActive = uiState.isLargeImportActive,
             largeImportCharCount = uiState.largeImportCharCount,
             isExternalOcrRunning = isSharedOcrRunning,
+            studyAssistantClient = app.studyAssistantClient,
+            onAiOrganizedPreview = viewModel::applyAiOrganizedPreview,
             onRawTextChange = viewModel::updateImportRawText,
             onCourseHintChange = viewModel::updateImportCourseHint,
             onSingleImportSourceChange = viewModel::updateSingleImportSource,
@@ -683,9 +738,15 @@ fun SignalBoxHomeScreen(
 
     if (showXuexitongLoginDialog) {
         XuexitongLoginDialog(
-            clearExistingCookies = uiState.isXuexitongConnected,
+            clearExistingCookies = !xuexitongBrowseMode && uiState.isXuexitongConnected,
+            browseMode = xuexitongBrowseMode,
+            initialBrowseUrl = xuexitongInitialBrowseUrl,
+            studyAssistantSettings = studyAssistantSettings,
+            studyAssistantClient = app.studyAssistantClient,
+            onOpenStudySettings = { showStudyAssistantSettingsDialog = true },
             onLoginSuccess = { cookieHeader ->
                 showXuexitongLoginDialog = false
+                xuexitongInitialBrowseUrl = null
                 viewModel.onXuexitongLoginSuccess(cookieHeader) { summary ->
                     when {
                         summary.suspectedUpdateCount > 0 -> showSuspectedUpdateDialog = true
@@ -693,7 +754,56 @@ fun SignalBoxHomeScreen(
                     }
                 }
             },
-            onDismiss = { showXuexitongLoginDialog = false }
+            onDismiss = {
+                showXuexitongLoginDialog = false
+                xuexitongInitialBrowseUrl = null
+            }
+        )
+    }
+
+    if (showStudyAssistantSettingsDialog) {
+        val namingLabel = if (uiState.namingProfile.studentId.isNotBlank() || uiState.namingProfile.studentName.isNotBlank()) {
+            listOf(uiState.namingProfile.studentId, uiState.namingProfile.studentName).filter { it.isNotBlank() }.joinToString("-")
+        } else {
+            "未配置学号/姓名"
+        }
+        StudyAssistantSettingsDialog(
+            settings = studyAssistantSettings,
+            reminderPreferences = reminderPreferences,
+            isXuexitongConnected = uiState.isXuexitongConnected,
+            historyCount = studyHistoryEntries.size,
+            namingProfileLabel = namingLabel,
+            onSave = { updated ->
+                app.studyAssistantStore.saveSettings(updated)
+                viewModel.showFeedback("已保存设置")
+            },
+            onSaveReminderPreferences = { updatedReminder ->
+                app.reminderPreferencesStore.save(updatedReminder)
+            },
+            onOpenNotificationGuard = {
+                showStudyAssistantSettingsDialog = false
+                showNotificationSetupDialog = true
+            },
+            onOpenNamingTool = {
+                showStudyAssistantSettingsDialog = false
+                namingTargetSignalId = null
+                showNamingDialog = true
+            },
+            onClearStudyHistory = {
+                app.studyHistoryStore.clearAll()
+                viewModel.showFeedback("已清空学习解析历史")
+            },
+            onClearDemoSignals = {
+                viewModel.clearDemoSignals()
+            },
+            onDisconnectXuexitong = {
+                viewModel.disconnectXuexitong()
+            },
+            onCheckUpdate = {
+                viewModel.checkForUpdate(manual = true)
+            },
+            onFeedback = viewModel::showFeedback,
+            onDismiss = { showStudyAssistantSettingsDialog = false }
         )
     }
 
@@ -927,7 +1037,7 @@ private fun BentoDashboardGrid(
                                         role = Role.Button,
                                         onClick = onLoginClick
                                     )
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                             Text(
                                 text = "·",
@@ -1128,6 +1238,67 @@ private fun BentoDashboardGrid(
 }
 
 @Composable
+private fun XuexitongBrowseCard(
+    isXuexitongConnected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BentoCard(
+        modifier = modifier.fillMaxWidth(),
+        onClick = onClick
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "学习通浏览",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = SignalBoxPalette.InkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (isXuexitongConnected) {
+                        "已带入登录态，点此直达超星页面"
+                    } else {
+                        "独立入口浏览超星官方页面与非考试练习"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SignalBoxPalette.InkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer
+            ) {
+                Text(
+                    text = "进入",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun DualReviewShortcutStrip(
     suspectedCount: Int,
     pendingMergeCount: Int,
@@ -1179,7 +1350,6 @@ private fun DualReviewShortcutStrip(
 private fun NeumorphicControlRow(
     onImportClick: () -> Unit,
     onQuickAddClick: () -> Unit,
-    onCopyXiaoQPromptClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val iconTint = MaterialTheme.colorScheme.primary
@@ -1198,12 +1368,6 @@ private fun NeumorphicControlRow(
             onClick = onQuickAddClick,
             modifier = Modifier.weight(1f),
             icon = { PlusGlyph(tint = iconTint) }
-        )
-        NeumorphicControlButton(
-            label = "小Q指令",
-            onClick = onCopyXiaoQPromptClick,
-            modifier = Modifier.weight(1f),
-            icon = { CopyPromptGlyph(tint = iconTint) }
         )
     }
 }
@@ -1370,36 +1534,6 @@ private fun PlusGlyph(tint: Color) {
             end = Offset(size.width * 0.82f, size.height * 0.50f),
             strokeWidth = strokeWidth,
             cap = StrokeCap.Round
-        )
-    }
-}
-
-@Composable
-private fun CopyPromptGlyph(tint: Color) {
-    Canvas(modifier = Modifier.size(18.dp)) {
-        val strokeWidth = 1.6.dp.toPx()
-        val corner = CornerRadius(3.dp.toPx())
-        // Back sheet
-        drawRoundRect(
-            color = tint.copy(alpha = 0.50f),
-            topLeft = Offset(size.width * 0.16f, size.height * 0.14f),
-            size = Size(size.width * 0.52f, size.height * 0.58f),
-            cornerRadius = corner,
-            style = Stroke(width = strokeWidth)
-        )
-        // Front sheet
-        drawRoundRect(
-            color = SignalBoxPalette.CanvasBackground,
-            topLeft = Offset(size.width * 0.34f, size.height * 0.28f),
-            size = Size(size.width * 0.50f, size.height * 0.58f),
-            cornerRadius = corner
-        )
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(size.width * 0.34f, size.height * 0.28f),
-            size = Size(size.width * 0.50f, size.height * 0.58f),
-            cornerRadius = corner,
-            style = Stroke(width = strokeWidth)
         )
     }
 }

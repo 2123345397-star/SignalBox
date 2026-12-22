@@ -19,6 +19,22 @@ class SignalTextParser(
         private val emailRegex = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""")
         private val namingRegex = Regex("""(?:命名(?:格式|要求)?|文件名(?:格式)?|格式为|按)\s*[:：]?\s*[“"《「]?([^\s，。,;；”"》」]{4,40})[”"》」]?""")
         private val bracketCourseRegex = Regex("""[【\[]([^】\]]{2,18})[】\]]""")
+        private val msgCountSuffixRegex = Regex("""[（(]\s*\d+\s*条(?:新?消息)?\s*[)）]\s*$""")
+        private val titleAtTagRegex = Regex("""\[(?:有人@我|全体成员|\d+条)]\s*""")
+        private val groupOrCourseMarkerRegex = Regex(
+            """(群|班|课|学院|系|专业|年级|通知|教务|学习通|雨课堂|社团|实验|考试|辅导员|教学|协会|实验室)"""
+        )
+
+        /**
+         * 仅保留群聊/课程/平台名称，过滤 QQ/微信好友昵称（如 “张三”“小明(2条新消息)”）。
+         */
+        fun cleanCourseOrGroupFromNotificationTitle(rawTitle: String): String {
+            val cleaned = titleAtTagRegex.replace(rawTitle.trim(), "")
+                .let { msgCountSuffixRegex.replace(it, "") }
+                .trim()
+            if (cleaned.isBlank()) return ""
+            return if (groupOrCourseMarkerRegex.containsMatchIn(cleaned)) cleaned else ""
+        }
 
         fun inferSignalType(text: String): SignalType = when {
             text.contains("实验") || text.contains("上机") -> SignalType.LAB
@@ -37,7 +53,7 @@ class SignalTextParser(
         referenceTime: LocalDateTime = LocalDateTime.now(),
         id: String = "sig-${UUID.randomUUID().toString().take(8)}"
     ): SignalItem {
-        val trimmed = rawText.trim()
+        val trimmed = NotificationTextExtractor.stripSenderPrefix(rawText.trim())
         val parsedDeadline = ChineseDateTimeParser.parse(trimmed, referenceTime)
         val course = courseOrGroupHint.ifBlank { extractCourseOrGroup(trimmed) }
         val normalizedCourse = TextNormalizer.normalizeCourseOrGroup(course)
@@ -45,6 +61,13 @@ class SignalTextParser(
         val normalizedTitle = TextNormalizer.normalizeTitle(title)
         val submission = extractSubmissionInfo(trimmed)
         val type = inferSignalType(trimmed)
+
+        val summary = buildSmartSummary(
+            title = title,
+            deadlineText = parsedDeadline?.matchedText,
+            submission = submission,
+            cleanedRaw = trimmed
+        )
 
         return SignalItem(
             id = id,
@@ -58,7 +81,7 @@ class SignalTextParser(
             deadline = parsedDeadline?.dateTime,
             deadlineText = parsedDeadline?.matchedText,
             rawContent = trimmed,
-            summary = trimmed.replace('\n', ' ').take(100),
+            summary = summary,
             submissionInfo = submission,
             fingerprint = TextNormalizer.buildFingerprint(normalizedTitle, normalizedCourse, parsedDeadline?.dateTime),
             createdAt = referenceTime,
@@ -74,7 +97,7 @@ class SignalTextParser(
         val base = parseRawText(
             rawText = extraction.effectiveText,
             source = source,
-            courseOrGroupHint = payload.title,
+            courseOrGroupHint = cleanCourseOrGroupFromNotificationTitle(payload.title),
             referenceTime = payload.receivedAt
         )
         return base.copy(
@@ -109,6 +132,29 @@ class SignalTextParser(
 
         return cleaned.ifBlank {
             if (course.isNotBlank()) "${course}新通知" else text.take(24)
+        }
+    }
+
+    private fun buildSmartSummary(
+        title: String,
+        deadlineText: String?,
+        submission: SubmissionInfo,
+        cleanedRaw: String
+    ): String {
+        val parts = buildList {
+            if (title.isNotBlank()) add("要做：$title")
+            deadlineText?.takeIf { it.isNotBlank() }?.let { add("截止：$it") }
+            val methodPart = listOfNotNull(
+                submission.method?.takeIf { it.isNotBlank() },
+                submission.target?.takeIf { it.isNotBlank() }
+            ).joinToString(" · ")
+            if (methodPart.isNotBlank()) add("方式：$methodPart")
+            submission.namingTemplate?.takeIf { it.isNotBlank() }?.let { add("命名：$it") }
+        }
+        return if (parts.size >= 2) {
+            parts.joinToString("｜")
+        } else {
+            cleanedRaw.replace('\n', ' ').take(100)
         }
     }
 
