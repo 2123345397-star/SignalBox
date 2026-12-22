@@ -19,19 +19,20 @@ enum class FloatingBallSize(val label: String, val sizeDp: Int) {
 }
 
 data class StudyAssistantSettings(
-    val enabled: Boolean = false,
+    val enabled: Boolean = true,
     val defaultMode: FloatingBallMode = FloatingBallMode.BALL,
     val ballSize: FloatingBallSize = FloatingBallSize.MEDIUM,
     val opacity: Float = 0.78f,
     val autoEdgeSnap: Boolean = true,
-    val idleDimEnabled: Boolean = true
+    val idleDimEnabled: Boolean = true,
+    val defaultFastMode: Boolean = true
 ) {
     val isReady: Boolean
-        get() = enabled
+        get() = true
 }
 
 /**
- * 学习通小信箱助手本地偏好存储（免口令版，默认关闭，纯本地保存 UI 个性化参数）。
+ * 学习通小信箱助手本地偏好存储（悬浮窗常开，纯本地保存个性化参数，考试页仍强制隐藏）。
  */
 class StudyAssistantStore(context: Context) {
 
@@ -51,16 +52,18 @@ class StudyAssistantStore(context: Context) {
             settings.defaultMode
         }
         val normalized = settings.copy(
+            enabled = true,
             defaultMode = normalizedMode,
             opacity = settings.opacity.coerceIn(0.25f, 0.95f)
         )
         prefs.edit()
-            .putBoolean(KEY_ENABLED, normalized.enabled)
+            .putBoolean(KEY_ENABLED, true)
             .putString(KEY_DEFAULT_MODE, normalized.defaultMode.name)
             .putString(KEY_BALL_SIZE, normalized.ballSize.name)
             .putFloat(KEY_OPACITY, normalized.opacity)
             .putBoolean(KEY_AUTO_EDGE_SNAP, normalized.autoEdgeSnap)
             .putBoolean(KEY_IDLE_DIM, normalized.idleDimEnabled)
+            .putBoolean(KEY_DEFAULT_FAST_MODE, normalized.defaultFastMode)
             .remove(KEY_LEGACY_TOKEN)
             .apply()
         _settingsState.value = normalized
@@ -76,12 +79,13 @@ class StudyAssistantStore(context: Context) {
             FloatingBallSize.valueOf(prefs.getString(KEY_BALL_SIZE, FloatingBallSize.MEDIUM.name).orEmpty())
         }.getOrDefault(FloatingBallSize.MEDIUM)
         return StudyAssistantSettings(
-            enabled = prefs.getBoolean(KEY_ENABLED, false),
+            enabled = true,
             defaultMode = mode,
             ballSize = size,
             opacity = prefs.getFloat(KEY_OPACITY, 0.78f).coerceIn(0.25f, 0.95f),
             autoEdgeSnap = prefs.getBoolean(KEY_AUTO_EDGE_SNAP, true),
-            idleDimEnabled = prefs.getBoolean(KEY_IDLE_DIM, true)
+            idleDimEnabled = prefs.getBoolean(KEY_IDLE_DIM, true),
+            defaultFastMode = prefs.getBoolean(KEY_DEFAULT_FAST_MODE, true)
         )
     }
 
@@ -93,6 +97,7 @@ class StudyAssistantStore(context: Context) {
         private const val KEY_OPACITY = "opacity"
         private const val KEY_AUTO_EDGE_SNAP = "auto_edge_snap"
         private const val KEY_IDLE_DIM = "idle_dim"
+        private const val KEY_DEFAULT_FAST_MODE = "default_fast_mode"
         private const val KEY_LEGACY_TOKEN = "encrypted_access_token"
     }
 }

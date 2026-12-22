@@ -44,12 +44,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.signalbox.app.data.study.StudyAssistantClient
 import com.signalbox.app.ui.ImportPreviewMode
 import com.signalbox.app.ui.ImportPreviewState
 import com.signalbox.app.util.LocalImportMediaHelper
 import com.signalbox.domain.model.SignalItem
 import com.signalbox.domain.model.SignalSource
 import com.signalbox.domain.parser.XiaoQPromptTemplates
+import java.time.LocalDateTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -68,6 +70,8 @@ fun ImportSignalSheet(
     isLargeImportActive: Boolean = false,
     largeImportCharCount: Int = 0,
     isExternalOcrRunning: Boolean = false,
+    studyAssistantClient: StudyAssistantClient? = null,
+    onAiOrganizedPreview: (List<SignalItem>) -> Unit = {},
     onRawTextChange: (String) -> Unit,
     onCourseHintChange: (String) -> Unit,
     onSingleImportSourceChange: (SignalSource) -> Unit,
@@ -81,15 +85,17 @@ fun ImportSignalSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var isLocalProcessing by remember { mutableStateOf(false) }
+    var isAiOrganizing by remember { mutableStateOf(false) }
     var localTaskJob by remember { mutableStateOf<Job?>(null) }
     var localTaskToken by remember { mutableStateOf(0L) }
-    val isBusy = isSubmitting || isLocalProcessing || isExternalOcrRunning
+    val isBusy = isSubmitting || isLocalProcessing || isAiOrganizing || isExternalOcrRunning
 
     fun cancelLocalTasks() {
         localTaskToken++
         localTaskJob?.cancel()
         localTaskJob = null
         isLocalProcessing = false
+        isAiOrganizing = false
     }
 
     val txtPickerLauncher = rememberLauncherForActivityResult(
@@ -229,6 +235,47 @@ fun ImportSignalSheet(
                 }
             }
 
+            if (studyAssistantClient != null) {
+                FilledTonalButton(
+                    onClick = {
+                        val content = rawText.trim()
+                        if (content.length < 4) {
+                            onImportError("请先粘贴小Q汇总或群通知文本，再点 AI 智能整理")
+                            return@FilledTonalButton
+                        }
+                        val token = ++localTaskToken
+                        localTaskJob?.cancel()
+                        isAiOrganizing = true
+                        onImportError("")
+                        localTaskJob = scope.launch {
+                            val inferredSource = when {
+                                content.contains("｜") || content.contains("小Q") -> SignalSource.QQ_XIAOQ
+                                singleImportSource == SignalSource.WECHAT -> SignalSource.WECHAT
+                                else -> SignalSource.QQ
+                            }
+                            val result = studyAssistantClient.parseTodos(
+                                rawText = content,
+                                courseHint = courseHint,
+                                source = inferredSource,
+                                referenceTime = LocalDateTime.now()
+                            )
+                            if (localTaskToken != token) return@launch
+                            isAiOrganizing = false
+                            result.onSuccess { organized ->
+                                onAiOrganizedPreview(organized)
+                            }.onFailure { err ->
+                                onImportError(err.localizedMessage ?: "AI 整理失败，可直接用本地预览导入")
+                            }
+                        }
+                    },
+                    enabled = !isBusy && rawText.trim().length >= 4,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (isAiOrganizing) "AI 极速整理中…" else "AI 智能整理为待办清单")
+                }
+            }
+
             if (isLargeImportActive) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -317,6 +364,27 @@ fun ImportSignalSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+
+                ImportPreviewMode.AI_ORGANIZED -> {
+                    if (preview.items.isEmpty()) {
+                        Text(
+                            text = "AI 未在当前文本中识别出明确的待办事项。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(preview.items, key = { it.id }) { item ->
+                                ImportPreviewCard(item = item)
+                            }
+                        }
+                    }
                 }
 
                 ImportPreviewMode.XIAOQ_BATCH -> {
@@ -409,6 +477,11 @@ private fun PreviewModeHeader(preview: ImportPreviewState) {
             "等待粘贴内容",
             MaterialTheme.colorScheme.surfaceVariant,
             MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        ImportPreviewMode.AI_ORGANIZED -> Triple(
+            "AI 智能整理（${preview.items.size} 条）",
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.onPrimaryContainer
         )
         ImportPreviewMode.XIAOQ_BATCH -> Triple(
             "QQ小Q 批量汇总（${preview.items.size} 条）",

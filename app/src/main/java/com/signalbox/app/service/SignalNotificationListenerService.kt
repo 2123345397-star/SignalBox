@@ -11,7 +11,6 @@ import com.signalbox.app.SignalBoxApp
 import com.signalbox.domain.model.NotificationPayload
 import com.signalbox.domain.parser.NotificationTextExtractor
 import com.signalbox.domain.parser.SignalTextParser
-import com.signalbox.domain.parser.TextNormalizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,9 +20,10 @@ import kotlinx.coroutines.launch
 import java.time.LocalDateTime
 
 /**
- * 纯本地状态栏通知实时监听服务：
- * 按 EXTRA_BIG_TEXT -> EXTRA_MESSAGES -> EXTRA_TEXT 优先级读取正文，
- * 经 core-domain 解析后执行 60 秒滑窗防抖、Room 三级去重落库与截断/疑似更新本地轻提醒。
+ * 超低功耗纯本地状态栏通知实时监听服务：
+ * 1. 先按包名与系统标志位 O(1) 丢弃无关/常驻/汇总通知，避免无谓读取 extras 与反序列化 Parcelable；
+ * 2. 先做轻量文本哈希防抖（每 5s 最多裁剪一次缓存），再按需运行正则解析与 Room 落库；
+ * 3. 维护 isConnected 状态避免宿主页面每次 ON_RESUME 都触发系统 Binder 重绑。
  */
 class SignalNotificationListenerService : NotificationListenerService() {
 
@@ -32,21 +32,53 @@ class SignalNotificationListenerService : NotificationListenerService() {
 
     private val cacheLock = Any()
     private val recentNotificationCache = LinkedHashMap<String, Long>(MAX_CACHE_ENTRIES + 1, 0.75f, true)
+    private var lastPruneElapsedMs: Long = 0L
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        isConnected = true
+    }
+
+    override fun onListenerDisconnected() {
+        isConnected = false
+        super.onListenerDisconnected()
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null || sbn.isOngoing) return
         val packageName = sbn.packageName ?: return
-        if (packageName == applicationContext.packageName) return
         if (!NotificationTextExtractor.isSupportedPackage(packageName)) return
 
         val notification = sbn.notification ?: return
-        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
-        val extras = notification.extras ?: return
+        val skipFlags = Notification.FLAG_GROUP_SUMMARY or
+            Notification.FLAG_FOREGROUND_SERVICE or
+            Notification.FLAG_NO_CLEAR
+        if ((notification.flags and skipFlags) != 0) return
 
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val extras = notification.extras ?: return
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
-        val normalText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
-        val messages = extractMessagingStyleLines(extras)
+        // 严格按 EXTRA_BIG_TEXT -> EXTRA_MESSAGES -> EXTRA_TEXT 优先级，有 bigText 时跳过 Parcelable 解包以省电
+        val messages = if (bigText.isNullOrBlank()) extractMessagingStyleLines(extras) else emptyList()
+        val normalText = if (bigText.isNullOrBlank() && messages.isEmpty()) {
+            extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+        } else {
+            null
+        }
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+
+        val probeBody = bigText?.takeIf { it.isNotBlank() }
+            ?: messages.joinToString("\n").takeIf { it.isNotBlank() }
+            ?: normalText.orEmpty()
+        if (NotificationTextExtractor.isPlaceholderOnly(probeBody) && !title.contains("@")) {
+            return
+        }
+
+        // 在创建 LocalDateTime 与运行正则解析前，先按轻量哈希滑窗防抖，拦截高频刷屏与重复刷新
+        val rawDebounceKey = "$packageName|${title.hashCode()}|${probeBody.hashCode()}"
+        val nowElapsedMs = SystemClock.elapsedRealtime()
+        if (isDuplicateWithinWindow(rawDebounceKey, nowElapsedMs)) {
+            return
+        }
 
         val payload = NotificationPayload(
             packageName = packageName,
@@ -58,15 +90,6 @@ class SignalNotificationListenerService : NotificationListenerService() {
         )
 
         val signalItem = signalTextParser.parseNotification(payload) ?: return
-        val debounceKey = buildDebounceKey(
-            packageName = packageName,
-            rawTitle = title,
-            fallbackNormalizedTitle = signalItem.normalizedTitle,
-            effectiveText = signalItem.rawContent
-        )
-        if (isDuplicateWithinWindow(debounceKey, SystemClock.elapsedRealtime())) {
-            return
-        }
 
         serviceScope.launch {
             try {
@@ -94,6 +117,7 @@ class SignalNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onDestroy() {
+        isConnected = false
         serviceScope.cancel()
         synchronized(cacheLock) {
             recentNotificationCache.clear()
@@ -101,28 +125,21 @@ class SignalNotificationListenerService : NotificationListenerService() {
         super.onDestroy()
     }
 
-    private fun buildDebounceKey(
-        packageName: String,
-        rawTitle: String,
-        fallbackNormalizedTitle: String,
-        effectiveText: String
-    ): String {
-        val normalizedTitle = TextNormalizer.normalizeTitle(rawTitle).ifBlank { fallbackNormalizedTitle }
-        return "$packageName|$normalizedTitle|$effectiveText"
-    }
-
     private fun isDuplicateWithinWindow(key: String, nowElapsedMs: Long): Boolean {
         synchronized(cacheLock) {
-            val iterator = recentNotificationCache.entries.iterator()
-            while (iterator.hasNext()) {
-                val entry = iterator.next()
-                if (nowElapsedMs - entry.value > DEBOUNCE_WINDOW_MS) {
-                    iterator.remove()
+            if (nowElapsedMs - lastPruneElapsedMs >= PRUNE_INTERVAL_MS) {
+                lastPruneElapsedMs = nowElapsedMs
+                val iterator = recentNotificationCache.entries.iterator()
+                while (iterator.hasNext()) {
+                    val entry = iterator.next()
+                    if (nowElapsedMs - entry.value > DEBOUNCE_WINDOW_MS) {
+                        iterator.remove()
+                    }
                 }
             }
 
-            if (recentNotificationCache.containsKey(key)) {
-                recentNotificationCache[key] = nowElapsedMs
+            val lastSeen = recentNotificationCache[key]
+            if (lastSeen != null && nowElapsedMs - lastSeen <= DEBOUNCE_WINDOW_MS) {
                 return true
             }
 
@@ -157,7 +174,12 @@ class SignalNotificationListenerService : NotificationListenerService() {
 
     companion object {
         private const val TAG = "SignalNotificationSvc"
-        private const val DEBOUNCE_WINDOW_MS = 60_000L
+        private const val DEBOUNCE_WINDOW_MS = 90_000L
+        private const val PRUNE_INTERVAL_MS = 5_000L
         private const val MAX_CACHE_ENTRIES = 128
+
+        @Volatile
+        var isConnected: Boolean = false
+            private set
     }
 }

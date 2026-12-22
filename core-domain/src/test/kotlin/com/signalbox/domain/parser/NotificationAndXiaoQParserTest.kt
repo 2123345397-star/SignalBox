@@ -155,4 +155,38 @@ class NotificationAndXiaoQParserTest {
         assertEquals(SignalType.REGISTRATION, third.type)
         assertEquals(null, third.submissionInfo.namingTemplate)
     }
+
+    @Test
+    fun `strips QQ and WeChat friend names and ignores casual homework chatter`() {
+        val casualFriendChat = NotificationPayload(
+            packageName = "com.tencent.mm",
+            title = "室友小明",
+            extraText = "小明: 你高数作业写完了吗，借我参考一下",
+            receivedAt = ref
+        )
+        assertNull(textParser.parseNotification(casualFriendChat))
+
+        val friendHomeworkNotice = NotificationPayload(
+            packageName = "com.tencent.mobileqq",
+            title = "张三(2条新消息)",
+            extraText = "张三：计算机网络实验报告本周五23:59前提交到学习通",
+            receivedAt = ref
+        )
+        val parsedFriend = textParser.parseNotification(friendHomeworkNotice)
+        assertNotNull(parsedFriend)
+        assertEquals("", parsedFriend!!.courseOrGroup)
+        assertFalse(parsedFriend.title.contains("张三"))
+        assertTrue(parsedFriend.title.contains("实验报告"))
+
+        val groupNotice = NotificationPayload(
+            packageName = "com.tencent.mobileqq",
+            title = "计科2401班群(3条新消息)",
+            extraText = "班长: 操作系统第4次作业明天18:00截止",
+            receivedAt = ref
+        )
+        val parsedGroup = textParser.parseNotification(groupNotice)
+        assertNotNull(parsedGroup)
+        assertEquals("计科2401班群", parsedGroup!!.courseOrGroup)
+        assertFalse(parsedGroup.title.contains("班长"))
+    }
 }

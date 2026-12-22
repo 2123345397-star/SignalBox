@@ -67,8 +67,10 @@ import com.signalbox.app.SignalBoxApp
 import com.signalbox.app.data.local.AssignmentNamingProfile
 import com.signalbox.app.service.NotificationAlertHelper
 import com.signalbox.app.service.NotificationLaunchAction
+import com.signalbox.app.service.SignalNotificationListenerService
 import com.signalbox.app.ui.SignalBoxViewModel
 import com.signalbox.app.ui.SourceFilter
+import com.signalbox.app.ui.components.AppleFrostedBackdrop
 import com.signalbox.app.ui.components.AppUpdateDialog
 import com.signalbox.app.ui.components.StudyAssistantSettingsDialog
 import com.signalbox.app.update.AppUpdateManager
@@ -96,7 +98,6 @@ import com.signalbox.app.util.NotificationPermissionHelper
 import com.signalbox.domain.model.SignalSource
 import com.signalbox.domain.model.SignalStatus
 import com.signalbox.domain.model.UrgencyLevel
-import com.signalbox.domain.parser.XiaoQPromptTemplates
 import com.signalbox.domain.service.AppUpdateRelease
 import com.signalbox.domain.service.UpdateCheckOutcome
 import com.signalbox.domain.service.UrgencyAndConflictCalculator
@@ -133,6 +134,7 @@ fun SignalBoxHomeScreen(
     val updateUiState by viewModel.updateUiState.collectAsState()
     val app = context.applicationContext as SignalBoxApp
     val studyAssistantSettings by app.studyAssistantStore.settingsState.collectAsState()
+    val studyHistoryEntries by app.studyHistoryStore.historyState.collectAsState()
     val reminderPreferences by app.reminderPreferencesStore.settingsState.collectAsState()
 
     var showImportSheet by remember { mutableStateOf(false) }
@@ -176,7 +178,7 @@ fun SignalBoxHomeScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 val refreshed = NotificationPermissionHelper.readStatus(context)
                 guardStatus = refreshed
-                if (refreshed.listenerEnabled) {
+                if (refreshed.listenerEnabled && !SignalNotificationListenerService.isConnected) {
                     NotificationPermissionHelper.requestListenerRebind(context)
                 }
             }
@@ -338,10 +340,11 @@ fun SignalBoxHomeScreen(
         }
     }
 
-    Scaffold(
-        containerColor = SignalBoxPalette.CanvasBackground,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
-    ) { innerPadding ->
+    AppleFrostedBackdrop(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        ) { innerPadding ->
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -454,16 +457,6 @@ fun SignalBoxHomeScreen(
                     onQuickAddClick = {
                         viewModel.clearQuickAddError()
                         showQuickAddDialog = true
-                    },
-                    onCopyXiaoQPromptClick = {
-                        val clipboard = context.getSystemService(ClipboardManager::class.java)
-                        clipboard?.setPrimaryClip(
-                            ClipData.newPlainText(
-                                "小Q总结指令",
-                                XiaoQPromptTemplates.DEFAULT_3_DAY_PROMPT
-                            )
-                        )
-                        viewModel.showFeedback("已复制小Q近3天总结指令，去 QQ 群粘贴即可")
                     },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                 )
@@ -651,6 +644,7 @@ fun SignalBoxHomeScreen(
             }
         }
     }
+    }
 
     if (showImportSheet) {
         ImportSignalSheet(
@@ -664,6 +658,8 @@ fun SignalBoxHomeScreen(
             isLargeImportActive = uiState.isLargeImportActive,
             largeImportCharCount = uiState.largeImportCharCount,
             isExternalOcrRunning = isSharedOcrRunning,
+            studyAssistantClient = app.studyAssistantClient,
+            onAiOrganizedPreview = viewModel::applyAiOrganizedPreview,
             onRawTextChange = viewModel::updateImportRawText,
             onCourseHintChange = viewModel::updateImportCourseHint,
             onSingleImportSourceChange = viewModel::updateSingleImportSource,
@@ -766,15 +762,20 @@ fun SignalBoxHomeScreen(
     }
 
     if (showStudyAssistantSettingsDialog) {
+        val namingLabel = if (uiState.namingProfile.studentId.isNotBlank() || uiState.namingProfile.studentName.isNotBlank()) {
+            listOf(uiState.namingProfile.studentId, uiState.namingProfile.studentName).filter { it.isNotBlank() }.joinToString("-")
+        } else {
+            "未配置学号/姓名"
+        }
         StudyAssistantSettingsDialog(
             settings = studyAssistantSettings,
             reminderPreferences = reminderPreferences,
             isXuexitongConnected = uiState.isXuexitongConnected,
+            historyCount = studyHistoryEntries.size,
+            namingProfileLabel = namingLabel,
             onSave = { updated ->
                 app.studyAssistantStore.saveSettings(updated)
-                viewModel.showFeedback(
-                    if (updated.enabled) "已保存设置并开启小信箱助手" else "已保存设置（仅保留待办信标）"
-                )
+                viewModel.showFeedback("已保存设置")
             },
             onSaveReminderPreferences = { updatedReminder ->
                 app.reminderPreferencesStore.save(updatedReminder)
@@ -782,6 +783,15 @@ fun SignalBoxHomeScreen(
             onOpenNotificationGuard = {
                 showStudyAssistantSettingsDialog = false
                 showNotificationSetupDialog = true
+            },
+            onOpenNamingTool = {
+                showStudyAssistantSettingsDialog = false
+                namingTargetSignalId = null
+                showNamingDialog = true
+            },
+            onClearStudyHistory = {
+                app.studyHistoryStore.clearAll()
+                viewModel.showFeedback("已清空学习解析历史")
             },
             onClearDemoSignals = {
                 viewModel.clearDemoSignals()
@@ -1340,7 +1350,6 @@ private fun DualReviewShortcutStrip(
 private fun NeumorphicControlRow(
     onImportClick: () -> Unit,
     onQuickAddClick: () -> Unit,
-    onCopyXiaoQPromptClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val iconTint = MaterialTheme.colorScheme.primary
@@ -1359,12 +1368,6 @@ private fun NeumorphicControlRow(
             onClick = onQuickAddClick,
             modifier = Modifier.weight(1f),
             icon = { PlusGlyph(tint = iconTint) }
-        )
-        NeumorphicControlButton(
-            label = "小Q指令",
-            onClick = onCopyXiaoQPromptClick,
-            modifier = Modifier.weight(1f),
-            icon = { CopyPromptGlyph(tint = iconTint) }
         )
     }
 }
@@ -1531,36 +1534,6 @@ private fun PlusGlyph(tint: Color) {
             end = Offset(size.width * 0.82f, size.height * 0.50f),
             strokeWidth = strokeWidth,
             cap = StrokeCap.Round
-        )
-    }
-}
-
-@Composable
-private fun CopyPromptGlyph(tint: Color) {
-    Canvas(modifier = Modifier.size(18.dp)) {
-        val strokeWidth = 1.6.dp.toPx()
-        val corner = CornerRadius(3.dp.toPx())
-        // Back sheet
-        drawRoundRect(
-            color = tint.copy(alpha = 0.50f),
-            topLeft = Offset(size.width * 0.16f, size.height * 0.14f),
-            size = Size(size.width * 0.52f, size.height * 0.58f),
-            cornerRadius = corner,
-            style = Stroke(width = strokeWidth)
-        )
-        // Front sheet
-        drawRoundRect(
-            color = SignalBoxPalette.CanvasBackground,
-            topLeft = Offset(size.width * 0.34f, size.height * 0.28f),
-            size = Size(size.width * 0.50f, size.height * 0.58f),
-            cornerRadius = corner
-        )
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(size.width * 0.34f, size.height * 0.28f),
-            size = Size(size.width * 0.50f, size.height * 0.58f),
-            cornerRadius = corner,
-            style = Stroke(width = strokeWidth)
         )
     }
 }

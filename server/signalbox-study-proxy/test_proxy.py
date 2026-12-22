@@ -37,9 +37,24 @@ class StudyProxyTest(unittest.TestCase):
                 return "第7题｜B\n第8题｜A"
             return "【知识点】二叉树性质\n【解题思路】逐层翻倍\n【分步解析】第k层最多 2^(k-1) 个结点。"
 
+        def fake_parse_todos(cfg: ProxyConfig, text: str, course_hint: str = "", ref_time: str = "") -> list:
+            return [
+                {
+                    "title": "实验三报告",
+                    "course": course_hint or "数据结构",
+                    "type": "LAB",
+                    "deadline": "2026-12-25 23:59",
+                    "deadlineText": "本周五23:59",
+                    "method": "学习通",
+                    "target": "",
+                    "naming": "学号-姓名-实验三",
+                    "summary": "提交实验三报告",
+                }
+            ]
+
         self.server = ThreadingHTTPServer(
             ("127.0.0.1", 0),
-            make_handler(self.config, self.limiter, upstream_fn=fake_upstream),
+            make_handler(self.config, self.limiter, upstream_fn=fake_upstream, parse_todos_fn=fake_parse_todos),
         )
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -103,6 +118,22 @@ class StudyProxyTest(unittest.TestCase):
         self.assertEqual(self.called_questions[0][2], "fast")
         self.assertIn("第7题｜B", res["explanation"])
         self.assertIn("第8题｜A", res["explanation"])
+
+    def test_parse_todos_returns_structured_items(self) -> None:
+        data = json.dumps({"text": "张三：周五前交实验三报告到学习通", "courseHint": "数据结构"}, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/parse-todos",
+            data=data,
+            headers={"Content-Type": "application/json", "Authorization": "Bearer secret-token-123", "X-Real-IP": "10.0.0.7"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            status = resp.status
+            body = json.loads(resp.read().decode("utf-8"))
+        self.assertEqual(status, 200)
+        self.assertEqual(len(body["items"]), 1)
+        self.assertEqual(body["items"][0]["title"], "实验三报告")
+        self.assertEqual(body["items"][0]["course"], "数据结构")
 
     def test_tokenless_mode_still_enforces_exam_block_and_limits(self) -> None:
         open_cfg = ProxyConfig(

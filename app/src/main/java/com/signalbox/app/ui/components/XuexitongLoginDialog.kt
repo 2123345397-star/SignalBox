@@ -249,7 +249,9 @@ fun XuexitongLoginDialog(
     var explanationMeta by remember { mutableStateOf<String?>(null) }
     var explainError by remember { mutableStateOf<String?>(null) }
     var isExplaining by remember { mutableStateOf(false) }
-    var fastAnswerMode by remember { mutableStateOf(true) }
+    var fastAnswerMode by remember(studyAssistantSettings.defaultFastMode) {
+        mutableStateOf(studyAssistantSettings.defaultFastMode)
+    }
     var explainingProgress by remember { mutableStateOf<String?>(null) }
     var explainRequestId by remember { mutableIntStateOf(0) }
 
@@ -291,7 +293,7 @@ fun XuexitongLoginDialog(
             detectedQuestionCount = 0
             showAnswerStrip = false
             showStudySheet = false
-            if (browseMode && studyAssistantSettings.enabled) {
+            if (browseMode) {
                 statusNotice = "当前为考试页，小信箱悬浮球已自动隐藏"
             }
         }
@@ -316,7 +318,6 @@ fun XuexitongLoginDialog(
             currentSnippet = probedSnippet
             applyPageGuard(effectiveUrl, probedTitle, probedSnippet)
             val allowedNow = browseMode &&
-                studyAssistantSettings.enabled &&
                 !isExamPageBlocked &&
                 StudyPageGuard.isStudyAssistantAllowed(effectiveUrl, probedTitle, probedSnippet)
             detectedQuestionCount = if (allowedNow) qCount else 0
@@ -329,7 +330,7 @@ fun XuexitongLoginDialog(
 
     fun requestExplain(rawQuestion: String, blocksOverride: List<String>? = null) {
         val client = studyAssistantClient
-        if (client == null || !studyAssistantSettings.isReady) {
+        if (client == null) {
             onOpenStudySettings()
             return
         }
@@ -582,7 +583,6 @@ fun XuexitongLoginDialog(
     }
 
     val showFloatingWidget = browseMode &&
-        studyAssistantSettings.enabled &&
         !isExamPageBlocked &&
         StudyPageGuard.isStudyAssistantAllowed(currentUrl, currentTitle, currentSnippet)
 

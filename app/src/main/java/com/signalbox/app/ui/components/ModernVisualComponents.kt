@@ -280,12 +280,56 @@ private fun HeroStatusCapsule(
 }
 
 /**
- * Pure white Bento Grid tile with soft elevation and delicate highlight/gray border.
+ * Subtle luminous ambient backdrop giving translucent Apple frosted glass cards real depth.
+ */
+@Composable
+fun AppleFrostedBackdrop(
+    modifier: Modifier = Modifier,
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    content: @Composable BoxScope.() -> Unit
+) {
+    val base = if (darkTheme) Color(0xFF0E131B) else SignalBoxPalette.CanvasBackground
+    val c1 = if (darkTheme) Color(0xFF1B2B4F).copy(alpha = 0.65f) else SignalBoxPalette.AmbientTopStart.copy(alpha = 0.78f)
+    val c2 = if (darkTheme) Color(0xFF2B204A).copy(alpha = 0.52f) else SignalBoxPalette.AmbientTopEnd.copy(alpha = 0.70f)
+    val c3 = if (darkTheme) Color(0xFF123638).copy(alpha = 0.45f) else SignalBoxPalette.AmbientBottom.copy(alpha = 0.65f)
+
+    Box(
+        modifier = modifier.drawBehind {
+            drawRect(color = base)
+            val maxDim = size.maxDimension.coerceAtLeast(1f)
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(c1, Color.Transparent),
+                    center = Offset(size.width * 0.12f, size.height * 0.06f),
+                    radius = maxDim * 0.68f
+                )
+            )
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(c2, Color.Transparent),
+                    center = Offset(size.width * 0.92f, size.height * 0.18f),
+                    radius = maxDim * 0.62f
+                )
+            )
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(c3, Color.Transparent),
+                    center = Offset(size.width * 0.55f, size.height * 0.90f),
+                    radius = maxDim * 0.68f
+                )
+            )
+        },
+        content = content
+    )
+}
+
+/**
+ * Translucent Apple frosted glass Bento tile with specular hairline border and soft elevation.
  */
 @Composable
 fun BentoCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 20.dp,
+    cornerRadius: Dp = 22.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -299,19 +343,26 @@ fun BentoCard(
     Box(
         modifier = modifier
             .shadow(
-                elevation = 4.dp,
+                elevation = 8.dp,
                 shape = shape,
-                ambientColor = SignalBoxPalette.SoftShadowTint.copy(alpha = 0.22f),
+                ambientColor = SignalBoxPalette.SoftShadowTint.copy(alpha = 0.18f),
                 spotColor = SignalBoxPalette.SoftShadowTint.copy(alpha = 0.14f)
             )
             .clip(shape)
-            .background(SignalBoxPalette.CardSurface)
+            .background(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.84f),
+                        SignalBoxPalette.GlassSurface
+                    )
+                )
+            )
             .border(
                 width = 1.dp,
                 brush = Brush.linearGradient(
                     colors = listOf(
-                        SignalBoxPalette.CardHighlightBorder,
-                        SignalBoxPalette.CardBorder
+                        Color.White.copy(alpha = 0.94f),
+                        SignalBoxPalette.GlassBorderBottom
                     )
                 ),
                 shape = shape

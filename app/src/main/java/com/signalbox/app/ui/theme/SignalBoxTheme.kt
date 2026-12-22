@@ -11,10 +11,17 @@ import androidx.compose.ui.graphics.Color
 object SignalBoxPalette {
     val CanvasBackground = Color(0xFFEEF1F6)
     val CardSurface = Color(0xFFFFFFFF)
+    val GlassSurface = Color(0xC7FFFFFF) // ~78% translucent Apple frosted glass
+    val GlassMutedSurface = Color(0x99F8FAFF) // ~60% muted glass
     val CardMutedSurface = Color(0xFFF6F8FC)
     val CardBorder = Color(0xFFE3E8F2)
     val CardHighlightBorder = Color(0xFFFFFFFF)
+    val GlassBorderBottom = Color(0x80CBD5E1)
     val SoftShadowTint = Color(0xFF9AA7BE)
+
+    val AmbientTopStart = Color(0xFFDCEBFF)
+    val AmbientTopEnd = Color(0xFFEDE2FF)
+    val AmbientBottom = Color(0xFFE0F4F2)
 
     val InkPrimary = Color(0xFF182032)
     val InkSecondary = Color(0xFF4A5568)

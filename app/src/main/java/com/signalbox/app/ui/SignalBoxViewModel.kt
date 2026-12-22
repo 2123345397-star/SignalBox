@@ -64,6 +64,7 @@ enum class SourceFilter(val label: String, val source: SignalSource?) {
 
 enum class ImportPreviewMode {
     EMPTY,
+    AI_ORGANIZED,
     XIAOQ_BATCH,
     QQ_TXT_BATCH,
     SINGLE_TEXT
@@ -340,6 +341,21 @@ class SignalBoxViewModel(
         controls.update { it.copy(importError = message) }
     }
 
+    fun applyAiOrganizedPreview(items: List<SignalItem>) {
+        importPreviewJob?.cancel()
+        importPreviewRequestId++
+        controls.update {
+            it.copy(
+                importPreview = ImportPreviewState(
+                    mode = ImportPreviewMode.AI_ORGANIZED,
+                    items = items
+                ),
+                isParsingImportPreview = false,
+                importError = if (items.isEmpty()) "AI 未在文本中发现明确的作业、实验或待办事项" else null
+            )
+        }
+    }
+
     fun clearImportError() {
         controls.update { it.copy(importError = null) }
     }
@@ -389,12 +405,19 @@ class SignalBoxViewModel(
 
         viewModelScope.launch {
             try {
-                val freshPreview = withContext(Dispatchers.Default) {
-                    buildImportPreview(
-                        rawText = effectiveText,
-                        courseHint = courseHint,
-                        singleSource = singleSource
-                    )
+                val freshPreview = if (
+                    current.importPreview.mode == ImportPreviewMode.AI_ORGANIZED &&
+                    current.importPreview.items.isNotEmpty()
+                ) {
+                    current.importPreview
+                } else {
+                    withContext(Dispatchers.Default) {
+                        buildImportPreview(
+                            rawText = effectiveText,
+                            courseHint = courseHint,
+                            singleSource = singleSource
+                        )
+                    }
                 }
                 if (freshPreview.items.isEmpty()) {
                     controls.update {

@@ -99,15 +99,15 @@ fun SignalCard(
     val isReminderMuted = item.reminderOffsetsHours.isEmpty() && item.customReminderPoints.isEmpty()
 
     val containerColor = when {
-        isCompleted -> SignalBoxPalette.CardMutedSurface
-        hasConflict -> Color(0xFFFFFAFB)
-        else -> SignalBoxPalette.CardSurface
+        isCompleted -> SignalBoxPalette.GlassMutedSurface
+        hasConflict -> Color(0xD9FFF5F7)
+        else -> SignalBoxPalette.GlassSurface
     }
     val borderColor = when {
-        isCompleted -> SignalBoxPalette.CardBorder.copy(alpha = 0.75f)
-        hasConflict -> MaterialTheme.colorScheme.error.copy(alpha = 0.42f)
-        isHighUrgency -> MaterialTheme.colorScheme.error.copy(alpha = 0.24f)
-        else -> SignalBoxPalette.CardBorder
+        isCompleted -> Color.White.copy(alpha = 0.55f)
+        hasConflict -> MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+        isHighUrgency -> MaterialTheme.colorScheme.error.copy(alpha = 0.28f)
+        else -> Color.White.copy(alpha = 0.88f)
     }
 
     val cardContent: @Composable ColumnScope.() -> Unit = {
