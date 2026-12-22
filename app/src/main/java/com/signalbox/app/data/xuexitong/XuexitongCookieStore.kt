@@ -3,6 +3,7 @@ package com.signalbox.app.data.xuexitong
 import android.content.Context
 import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.webkit.CookieManager
@@ -10,7 +11,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.nio.charset.StandardCharsets
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.KeyStoreException
+import java.security.ProviderException
+import javax.crypto.AEADBadTagException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -150,17 +156,27 @@ class XuexitongCookieStore(context: Context) {
         if (encoded.isBlank()) return null
         return try {
             decrypt(encoded)
-        } catch (_: Exception) {
-            // 密钥轮换或密文损坏时安全清空，避免应用崩溃
-            prefs.edit().remove(KEY_ENCRYPTED_COOKIE).apply()
-            if (syncStateOnFailure) {
-                _sessionState.value = _sessionState.value.copy(isConnected = false)
+        } catch (e: Exception) {
+            when (e) {
+                is AEADBadTagException,
+                is BadPaddingException,
+                is KeyPermanentlyInvalidatedException,
+                is InvalidKeyException,
+                is IllegalArgumentException,
+                is IllegalStateException -> {
+                    // 仅对永久性密钥失效或密文损坏清空会话
+                    clearSessionLocked(syncState = syncStateOnFailure)
+                }
+                is KeyStoreException,
+                is ProviderException -> {
+                    // 瞬态 Keystore 异常仅返回 null，保留密文等待恢复
+                }
             }
             null
         }
     }
 
-    private fun clearSessionLocked() {
+    private fun clearSessionLocked(syncState: Boolean = true) {
         val nextVersion = currentVersionLocked() + 1L
         prefs.edit()
             .remove(KEY_ENCRYPTED_COOKIE)
@@ -168,11 +184,13 @@ class XuexitongCookieStore(context: Context) {
             .putLong(KEY_SESSION_VERSION, nextVersion)
             .apply()
         clearWebViewChaoxingCookies()
-        _sessionState.value = XuexitongSessionState(
-            isConnected = false,
-            lastSyncMillis = null,
-            sessionVersion = nextVersion
-        )
+        if (syncState) {
+            _sessionState.value = XuexitongSessionState(
+                isConnected = false,
+                lastSyncMillis = null,
+                sessionVersion = nextVersion
+            )
+        }
     }
 
     private fun writeLastSyncTimeMillisLocked(epochMillis: Long) {

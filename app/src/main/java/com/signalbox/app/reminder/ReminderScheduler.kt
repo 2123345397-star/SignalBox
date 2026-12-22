@@ -78,6 +78,31 @@ object ReminderScheduler {
         return NotificationPermissionHelper.openAppDetailsSettings(context)
     }
 
+    fun canUseFullScreenIntent(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+        return runCatching { manager.canUseFullScreenIntent() }.getOrDefault(false)
+    }
+
+    fun openFullScreenIntentSettings(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                Uri.fromParts("package", context.packageName, null)
+            ).apply {
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            val opened = runCatching {
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (opened) return true
+        }
+        return NotificationPermissionHelper.openAppDetailsSettings(context)
+    }
+
     fun ensureReminderChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
 
@@ -145,7 +170,11 @@ object ReminderScheduler {
                 cancelAlarmByRequestCode(appContext, alarmManager, requestCode)
             }
 
-            // 清理已完成或已删除待办遗留的小睡闹钟
+            val zoneId = ZoneId.systemDefault()
+            val nowMillis = System.currentTimeMillis()
+            val canExact = canScheduleExactAlarms(appContext)
+
+            // 清理已完成/已删除/已过期的小睡闹钟，并为仍有效的 PENDING 小睡重新注册闹钟
             val activePendingIds = items
                 .asSequence()
                 .filter { it.status == SignalStatus.PENDING }
@@ -154,19 +183,33 @@ object ReminderScheduler {
             val storedSnoozes = HashSet(prefs.getStringSet(KEY_SNOOZE_ENTRIES, emptySet()).orEmpty())
             val retainedSnoozes = HashSet<String>()
             for (entry in storedSnoozes) {
-                val sepIdx = entry.indexOf('|')
-                if (sepIdx <= 0) continue
-                val code = entry.substring(0, sepIdx).toIntOrNull() ?: continue
-                val signalId = entry.substring(sepIdx + 1)
-                if (signalId in activePendingIds) {
-                    retainedSnoozes.add(entry)
+                val parsed = parseSnoozeEntry(entry) ?: continue
+                if (parsed.signalId !in activePendingIds) {
+                    cancelAlarmByRequestCode(appContext, alarmManager, parsed.requestCode)
+                    continue
+                }
+                val triggerMillis = parsed.triggerMillis
+                if (triggerMillis != null) {
+                    if (triggerMillis <= nowMillis) {
+                        cancelAlarmByRequestCode(appContext, alarmManager, parsed.requestCode)
+                    } else {
+                        val pendingIntent = buildTriggerPendingIntent(
+                            context = appContext,
+                            requestCode = parsed.requestCode,
+                            signalId = parsed.signalId,
+                            intensity = ReminderIntensity.STRONG_ALARM,
+                            reasonLabel = "小睡后再强提醒",
+                            triggerMillis = triggerMillis
+                        )
+                        scheduleAlarmSafely(alarmManager, triggerMillis, pendingIntent, canExact)
+                        retainedSnoozes.add("${parsed.requestCode}|${parsed.signalId}|$triggerMillis")
+                    }
                 } else {
-                    cancelAlarmByRequestCode(appContext, alarmManager, code)
+                    // 向后兼容旧版 2 段格式（requestCode|signalId）
+                    retainedSnoozes.add(entry)
                 }
             }
 
-            val zoneId = ZoneId.systemDefault()
-            val nowMillis = System.currentTimeMillis()
             val upcoming = items
                 .asSequence()
                 .flatMap { UrgencyAndConflictCalculator.buildEscalatingReminderPlan(it, now).asSequence() }
@@ -174,7 +217,6 @@ object ReminderScheduler {
                 .take(MAX_SCHEDULED_ALARMS)
                 .toList()
 
-            val canExact = canScheduleExactAlarms(appContext)
             val newCodes = HashSet<String>(upcoming.size)
 
             upcoming.forEachIndexed { index, reminder ->
@@ -230,7 +272,11 @@ object ReminderScheduler {
 
             val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val entries = HashSet(prefs.getStringSet(KEY_SNOOZE_ENTRIES, emptySet()).orEmpty())
-            entries.add("$requestCode|$signalId")
+            entries.removeAll { existing ->
+                val parsed = parseSnoozeEntry(existing)
+                parsed != null && (parsed.signalId == signalId || parsed.requestCode == requestCode)
+            }
+            entries.add("$requestCode|$signalId|$triggerMillis")
             prefs.edit().putStringSet(KEY_SNOOZE_ENTRIES, entries).apply()
         }
     }
@@ -244,10 +290,37 @@ object ReminderScheduler {
 
             val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val entries = HashSet(prefs.getStringSet(KEY_SNOOZE_ENTRIES, emptySet()).orEmpty())
-            if (entries.remove("$requestCode|$signalId")) {
+            val removed = entries.removeAll { existing ->
+                val parsed = parseSnoozeEntry(existing)
+                parsed != null && (parsed.signalId == signalId || parsed.requestCode == requestCode)
+            }
+            if (removed) {
                 prefs.edit().putStringSet(KEY_SNOOZE_ENTRIES, entries).apply()
             }
         }
+    }
+
+    private data class SnoozeEntry(
+        val requestCode: Int,
+        val signalId: String,
+        val triggerMillis: Long?
+    )
+
+    private fun parseSnoozeEntry(entry: String): SnoozeEntry? {
+        val firstSep = entry.indexOf('|')
+        if (firstSep <= 0) return null
+        val requestCode = entry.substring(0, firstSep).toIntOrNull() ?: return null
+        val rest = entry.substring(firstSep + 1)
+        if (rest.isBlank()) return null
+        val lastSep = rest.lastIndexOf('|')
+        if (lastSep > 0) {
+            val triggerMillis = rest.substring(lastSep + 1).toLongOrNull()
+            val signalId = rest.substring(0, lastSep)
+            if (triggerMillis != null && signalId.isNotBlank()) {
+                return SnoozeEntry(requestCode, signalId, triggerMillis)
+            }
+        }
+        return SnoozeEntry(requestCode, rest, null)
     }
 
     private fun snoozeRequestCodeFor(signalId: String): Int {

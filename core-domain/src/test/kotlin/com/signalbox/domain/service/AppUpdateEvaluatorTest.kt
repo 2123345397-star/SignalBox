@@ -83,4 +83,46 @@ class AppUpdateEvaluatorTest {
         )
         assertTrue(placeholderManifest is UpdateCheckOutcome.InvalidManifest)
     }
+
+    @Test
+    fun `rejects apk url with mismatched port or embedded userInfo`() {
+        val mismatchedPort = AppUpdateEvaluator.evaluate(
+            currentVersionCode = 1,
+            manifest = AppUpdateRelease(
+                versionCode = 2,
+                versionName = "0.2.0",
+                apkUrl = "http://47.114.104.30:8443/signalbox/SignalBox-v0.2.0.apk",
+                sha256 = validSha
+            ),
+            baseUrl = baseUrl,
+            allowedHost = host
+        )
+        assertTrue(mismatchedPort is UpdateCheckOutcome.InvalidManifest)
+
+        val withUserInfo = AppUpdateEvaluator.evaluate(
+            currentVersionCode = 1,
+            manifest = AppUpdateRelease(
+                versionCode = 2,
+                versionName = "0.2.0",
+                apkUrl = "http://user:pass@47.114.104.30/signalbox/SignalBox-v0.2.0.apk",
+                sha256 = validSha
+            ),
+            baseUrl = baseUrl,
+            allowedHost = host
+        )
+        assertTrue(withUserInfo is UpdateCheckOutcome.InvalidManifest)
+
+        val matchingExplicitPort = AppUpdateEvaluator.evaluate(
+            currentVersionCode = 1,
+            manifest = AppUpdateRelease(
+                versionCode = 2,
+                versionName = "0.2.0",
+                apkUrl = "http://47.114.104.30:8080/signalbox/SignalBox-v0.2.0.apk",
+                sha256 = validSha
+            ),
+            baseUrl = "http://47.114.104.30:8080/signalbox/",
+            allowedHost = host
+        )
+        assertTrue(matchingExplicitPort is UpdateCheckOutcome.UpdateAvailable)
+    }
 }

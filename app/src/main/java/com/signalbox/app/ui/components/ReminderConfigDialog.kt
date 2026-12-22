@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
@@ -74,6 +75,7 @@ private val customPointFormatter: DateTimeFormatter = DateTimeFormatter.ofPatter
 @Composable
 fun ReminderConfigDialog(
     item: SignalItem,
+    isSaving: Boolean = false,
     onSave: (offsetsHours: List<Int>, customPoints: List<CustomReminderPoint>) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -158,7 +160,7 @@ fun ReminderConfigDialog(
                             )
                         },
                         actions = {
-                            TextButton(onClick = onDismiss) {
+                            TextButton(onClick = onDismiss, enabled = !isSaving) {
                                 Text(
                                     text = "取消",
                                     color = SignalBoxPalette.InkSecondary,
@@ -177,6 +179,7 @@ fun ReminderConfigDialog(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .navigationBarsPadding()
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -195,6 +198,7 @@ fun ReminderConfigDialog(
                             )
                             Button(
                                 onClick = { onSave(selectedOffsets, customPoints) },
+                                enabled = !isSaving,
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = SignalBoxPalette.InkPrimary,
@@ -204,7 +208,7 @@ fun ReminderConfigDialog(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "保存提醒方案",
+                                    text = if (isSaving) "保存中..." else "保存提醒方案",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold
                                 )

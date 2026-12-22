@@ -396,4 +396,78 @@ class XuexitongAssignmentParserTest {
         assertEquals(2, unsubmitted.size)
         assertEquals(listOf("第5章课后习题", "无时间待做任务"), unsubmitted.map { it.title })
     }
+
+    @Test
+    fun `parses nested div course cards without premature truncation`() {
+        val html = """
+            <div class="course-list">
+              <div class="course-card" courseId="20001" clazzId="30001">
+                <div class="course-cover"><div class="badge">必修</div></div>
+                <div class="course-info">
+                  <a href="/mycourse/studentcourse?courseId=20001&amp;clazzid=30001&amp;cpi=40001&amp;enc=enc_nested_1">
+                    <span class="course-name">编译原理</span>
+                  </a>
+                </div>
+              </div>
+              <div class="course-card">
+                <div class="course-cover"><span>选修</span></div>
+                <input type="hidden" name="courseId" value="20002" />
+                <input type="hidden" name="clazzId" value="30002" />
+                <div class="course-info">
+                  <span class="course-name" title="数据库系统">数据库系统</span>
+                  <a href="/visit/stucoursemiddle?courseid=20002&amp;clazzid=30002&amp;cpi=40002&amp;enc=enc_nested_2">进入</a>
+                </div>
+              </div>
+            </div>
+        """.trimIndent()
+
+        val courses = parser.parseCoursesFromHtml(html)
+        assertEquals(2, courses.size)
+        assertEquals("20001", courses[0].courseId)
+        assertEquals("30001", courses[0].clazzId)
+        assertEquals("编译原理", courses[0].courseName)
+        assertEquals("enc_nested_1", courses[0].enc)
+
+        assertEquals("20002", courses[1].courseId)
+        assertEquals("30002", courses[1].clazzId)
+        assertEquals("数据库系统", courses[1].courseName)
+        assertEquals("enc_nested_2", courses[1].enc)
+    }
+
+    @Test
+    fun `extracts nested li assignment and does not misfilter unsubmitted tasks mentioning submitted keywords`() {
+        val html = """
+            <ul class="work-list">
+              <li data="/mooc2/work/dowork?courseId=10001&amp;workId=951">
+                <p class="overHidden2">已完成章节复盘总结</p>
+                <div class="time"><div class="inner">截止时间：2026-12-26 23:59</div></div>
+              </li>
+              <li data="/mooc2/work/dowork?courseId=10001&amp;workId=952">
+                <p class="overHidden2">实验六：分布式缓存</p>
+                <ul><li>提示：已交纸质版仍需线上补交</li><li>当前：打回重做</li></ul>
+                <div class="time">截止时间：2026-12-27 20:00</div>
+              </li>
+              <li data="/mooc2/work/dowork?courseId=10001&amp;workId=953">
+                <p class="overHidden2">实验七：综合报告</p>
+                <p>说明：已完成的同学无需重复，未提交请抓紧</p>
+                <div class="time">截止时间：2026-12-28 23:59</div>
+              </li>
+            </ul>
+        """.trimIndent()
+
+        val raw = parser.parseAssignmentsFromHtml(html, "分布式系统", ref)
+        assertEquals(3, raw.size)
+        assertEquals("", raw[0].statusText)
+        assertEquals(LocalDateTime.of(2026, 12, 26, 23, 59), raw[0].deadline)
+        assertTrue(parser.isUnsubmittedStatus(raw[1].statusText))
+        assertEquals(LocalDateTime.of(2026, 12, 27, 20, 0), raw[1].deadline)
+        assertEquals("未提交", raw[2].statusText)
+
+        val unsubmitted = parser.toUnsubmittedSignalItems(raw, ref)
+        assertEquals(3, unsubmitted.size)
+        assertEquals(
+            listOf("已完成章节复盘总结", "实验六：分布式缓存", "实验七：综合报告"),
+            unsubmitted.map { it.title }
+        )
+    }
 }

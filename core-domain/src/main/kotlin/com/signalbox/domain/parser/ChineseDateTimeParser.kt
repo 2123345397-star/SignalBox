@@ -27,7 +27,11 @@ object ChineseDateTimeParser {
     )
 
     private val monthDaySepRegex = Regex(
-        """(?<!\d)(\d{1,2})\s*[./-]\s*(\d{1,2})(?!\d)(?!(?:\s*[:：]\s*\d{2}))"""
+        """(?<![\dA-Za-z./第\-])(\d{1,2})[./-](\d{1,2})(?![\dA-Za-z./章节页题次分版讲课组班%％\-])(?!(?:\s*[:：]\s*\d{2}))"""
+    )
+
+    private val nonDateNumericPrefixRegex = Regex(
+        """(?:实验|习题|练习|章节|版本|总分|满分|得分|评分|成绩|占比|模块|例题|图|表|例)$"""
     )
 
     private val relativeDayRegex = Regex(
@@ -155,6 +159,8 @@ object ChineseDateTimeParser {
 
         // 5. 数字分隔月日（12.25 / 12/25 / 12-25）
         monthDaySepRegex.findAll(text).forEach { m ->
+            val prefix = text.substring(maxOf(0, m.range.first - 4), m.range.first)
+            if (nonDateNumericPrefixRegex.containsMatchIn(prefix)) return@forEach
             val mo = m.groupValues[1].toIntOrNull()
             val d = m.groupValues[2].toIntOrNull()
             if (mo != null && mo in 1..12 && d != null && d in 1..31) {
@@ -164,8 +170,10 @@ object ChineseDateTimeParser {
             }
         }
 
-        // 6. 仅“25号前 / 25日前”
+        // 6. 仅“25号前 / 25日前”（排除已被“X月”修饰但无效的月日，如非闰年“2月29日”）
         dayOnlyRegex.findAll(text).forEach { m ->
+            val before = text.substring(0, m.range.first).trimEnd()
+            if (before.endsWith("月")) return@forEach
             val d = m.groupValues[1].toIntOrNull()
             if (d != null && d in 1..31) {
                 val thisMonth = safeDate(today.year, today.monthValue, d)
@@ -336,7 +344,14 @@ object ChineseDateTimeParser {
     }
 
     private fun resolveMonthDay(today: LocalDate, month: Int?, day: Int?): LocalDate? {
-        val sameYear = safeDate(today.year, month, day) ?: return null
+        val sameYear = safeDate(today.year, month, day)
+        if (sameYear == null) {
+            return if (month == 2 && day == 29) {
+                safeDate(today.year + 1, 2, 29)
+            } else {
+                null
+            }
+        }
         val daysBehind = ChronoUnit.DAYS.between(sameYear, today)
         return if (daysBehind > 180) {
             safeDate(today.year + 1, month, day) ?: sameYear

@@ -16,6 +16,7 @@ import com.signalbox.app.service.NotificationLaunchAction
 import com.signalbox.app.ui.SignalBoxViewModel
 import com.signalbox.app.ui.screen.SignalBoxHomeScreen
 import com.signalbox.app.ui.theme.SignalBoxTheme
+import java.util.Locale
 
 sealed interface SharedImportPayload {
     data class Text(val content: String) : SharedImportPayload
@@ -74,22 +75,26 @@ class MainActivity : ComponentActivity() {
 
     private fun extractAndConsumeSharedPayload(intent: Intent?): SharedImportPayload? {
         if (intent?.action != Intent.ACTION_SEND) return null
-        val mime = intent.type.orEmpty()
+        val mime = intent.type.orEmpty().lowercase(Locale.ROOT)
         return when {
             mime.startsWith("text/") -> {
-                val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+                val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim().orEmpty()
                 intent.removeExtra(Intent.EXTRA_TEXT)
                 text.takeIf { it.isNotBlank() }?.let { SharedImportPayload.Text(it) }
             }
 
             mime.startsWith("image/") -> {
-                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
                 } else {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(Intent.EXTRA_STREAM)
                 }
+                val uri = streamUri ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
                 intent.removeExtra(Intent.EXTRA_STREAM)
+                if (streamUri == null && uri != null) {
+                    intent.clipData = null
+                }
                 uri?.let { SharedImportPayload.Image(it) }
             }
 

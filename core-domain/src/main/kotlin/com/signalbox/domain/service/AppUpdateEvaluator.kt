@@ -70,12 +70,15 @@ object AppUpdateEvaluator {
         if (rawApkUrl.isBlank()) return null
         return try {
             val normalizedBase = if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
-            val resolved = URI(normalizedBase).resolve(rawApkUrl)
+            val baseUri = URI(normalizedBase)
+            val resolved = baseUri.resolve(rawApkUrl)
             val scheme = resolved.scheme?.lowercase()
             val host = resolved.host?.lowercase()
             if ((scheme == "http" || scheme == "https") &&
                 host != null &&
                 host == allowedHost.trim().lowercase() &&
+                resolved.port == baseUri.port &&
+                resolved.userInfo == null &&
                 resolved.path.orEmpty().lowercase().endsWith(".apk")
             ) {
                 resolved.toString()

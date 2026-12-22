@@ -27,12 +27,14 @@ import kotlin.math.roundToInt
 @Composable
 fun SuspectedUpdateDialog(
     records: List<PendingMergeItemUi>,
+    inFlightRecordIds: Set<String> = emptySet(),
     onOverwrite: (recordId: String) -> Unit,
     onKeepOriginal: (recordId: String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val current = records.firstOrNull() ?: return
     val record = current.record
+    val isActionInFlight = record.id in inFlightRecordIds
     val existingTitle = current.existingItem?.title ?: record.mergedItem.title
     val existingCourse = current.existingItem?.courseOrGroup?.ifBlank { null }
         ?: record.mergedItem.courseOrGroup.ifBlank { null }
@@ -124,12 +126,18 @@ fun SuspectedUpdateDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onOverwrite(record.id) }) {
-                Text("一键覆盖原卡片并重算提醒")
+            Button(
+                enabled = !isActionInFlight,
+                onClick = { onOverwrite(record.id) }
+            ) {
+                Text(if (isActionInFlight) "处理中..." else "一键覆盖原卡片并重算提醒")
             }
         },
         dismissButton = {
-            TextButton(onClick = { onKeepOriginal(record.id) }) {
+            TextButton(
+                enabled = !isActionInFlight,
+                onClick = { onKeepOriginal(record.id) }
+            ) {
                 Text("保留原卡片")
             }
         }
@@ -155,25 +163,37 @@ private fun FieldDiffRow(diff: FieldDiff) {
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                Text(
+                    text = "原值：",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Text(
                     text = diff.oldValue,
                     style = MaterialTheme.typography.bodySmall,
                     textDecoration = TextDecoration.LineThrough,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
                 )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Text(
-                    text = "→",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Bold,
+                    text = "新值：",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.tertiary
                 )
                 Text(
                     text = diff.newValue,
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.error
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f)
                 )
             }
         }

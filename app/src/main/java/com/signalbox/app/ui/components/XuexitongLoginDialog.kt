@@ -24,7 +24,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,16 +45,17 @@ private const val XUEXITONG_LOGIN_URL =
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun XuexitongLoginDialog(
+    clearExistingCookies: Boolean = false,
     onLoginSuccess: (cookieHeader: String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val latestOnLoginSuccess by rememberUpdatedState(onLoginSuccess)
     val hasTriggeredSuccess = remember { AtomicBoolean(false) }
+    val isDisposed = remember { AtomicBoolean(false) }
 
     var isLoading by remember { mutableStateOf(true) }
     var currentUrl by remember { mutableStateOf(XUEXITONG_LOGIN_URL) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     fun collectMergedCookies(extraUrl: String? = null): String {
         val cookieManager = CookieManager.getInstance()
@@ -69,6 +69,7 @@ fun XuexitongLoginDialog(
     }
 
     fun tryCompleteLogin(extraUrl: String?, allowOnLoginPage: Boolean): Boolean {
+        if (isDisposed.get()) return false
         val merged = collectMergedCookies(extraUrl)
         if (!XuexitongCookieStore.hasAuthCookies(merged)) {
             return false
@@ -81,20 +82,6 @@ fun XuexitongLoginDialog(
             return true
         }
         return true
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            webViewRef?.let { webView ->
-                runCatching {
-                    webView.stopLoading()
-                    webView.webViewClient = WebViewClient()
-                    webView.removeAllViews()
-                    webView.destroy()
-                }
-            }
-            webViewRef = null
-        }
     }
 
     Dialog(
@@ -184,21 +171,45 @@ fun XuexitongLoginDialog(
                         factory = { ctx ->
                             createSecureChaoxingWebView(
                                 context = ctx,
+                                isDisposed = isDisposed,
                                 onPageStarted = { url ->
+                                    if (isDisposed.get()) return@createSecureChaoxingWebView
                                     isLoading = true
                                     if (!url.isNullOrBlank()) currentUrl = url
                                 },
                                 onPageFinished = { url ->
+                                    if (isDisposed.get()) return@createSecureChaoxingWebView
                                     isLoading = false
                                     if (!url.isNullOrBlank()) currentUrl = url
                                     tryCompleteLogin(url, allowOnLoginPage = false)
                                 },
                                 onBlockedNavigation = {
+                                    if (isDisposed.get()) return@createSecureChaoxingWebView
                                     statusNotice = "已拦截非超星 HTTPS 页面跳转，保障账号安全"
                                 }
                             ).also { webView ->
-                                webViewRef = webView
-                                webView.loadUrl(XUEXITONG_LOGIN_URL)
+                                if (clearExistingCookies) {
+                                    val cm = CookieManager.getInstance()
+                                    cm.removeAllCookies {
+                                        cm.flush()
+                                        if (!isDisposed.get()) {
+                                            webView.loadUrl(XUEXITONG_LOGIN_URL)
+                                        }
+                                    }
+                                } else {
+                                    webView.loadUrl(XUEXITONG_LOGIN_URL)
+                                }
+                            }
+                        },
+                        onRelease = { webView ->
+                            isDisposed.set(true)
+                            runCatching {
+                                (webView.parent as? ViewGroup)?.removeView(webView)
+                                webView.stopLoading()
+                                webView.loadUrl("about:blank")
+                                webView.webViewClient = WebViewClient()
+                                webView.removeAllViews()
+                                webView.destroy()
                             }
                         }
                     )
@@ -211,6 +222,7 @@ fun XuexitongLoginDialog(
 @SuppressLint("SetJavaScriptEnabled")
 private fun createSecureChaoxingWebView(
     context: android.content.Context,
+    isDisposed: AtomicBoolean,
     onPageStarted: (String?) -> Unit,
     onPageFinished: (String?) -> Unit,
     onBlockedNavigation: () -> Unit
@@ -236,6 +248,7 @@ private fun createSecureChaoxingWebView(
                 view: WebView?,
                 request: WebResourceRequest?
             ): Boolean {
+                if (isDisposed.get()) return true
                 val targetUrl = request?.url?.toString().orEmpty()
                 if (!XuexitongSyncClient.isAllowedChaoxingHttpsUrl(targetUrl)) {
                     onBlockedNavigation()
@@ -245,11 +258,13 @@ private fun createSecureChaoxingWebView(
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                if (isDisposed.get()) return
                 super.onPageStarted(view, url, favicon)
                 onPageStarted(url)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+                if (isDisposed.get()) return
                 super.onPageFinished(view, url)
                 onPageFinished(url)
             }

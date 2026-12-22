@@ -3,6 +3,7 @@ package com.signalbox.domain.dedup
 import com.signalbox.domain.model.DedupDecision
 import com.signalbox.domain.model.SignalItem
 import com.signalbox.domain.model.SignalSource
+import com.signalbox.domain.model.SignalStatus
 import com.signalbox.domain.model.SubmissionInfo
 import com.signalbox.domain.parser.TextNormalizer
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -294,5 +295,76 @@ class DedupEngineTest {
         assertEquals(truncatedB.rawContent, mergedBothTruncated.rawContent)
         assertTrue(mergedBothTruncated.isTruncatedSuspected)
         assertEquals("提示B", mergedBothTruncated.truncationHint)
+    }
+
+    @Test
+    fun `matches completed task on high similarity without reviving unless deadline or redo changed`() {
+        val completed = makeSignal(
+            id = "c-1",
+            title = "数据结构实验三",
+            course = "数据结构",
+            source = SignalSource.XUEXITONG,
+            deadline = LocalDateTime.of(2026, 12, 18, 23, 59),
+            raw = "数据结构实验三",
+            method = "学习通"
+        ).copy(status = SignalStatus.COMPLETED)
+
+        // 1. 高匹配且无实质变更 -> AUTO_MERGE，合并来源与正文，保持 COMPLETED 不复活
+        val duplicateNotice = makeSignal(
+            id = "c-2",
+            title = "数据结构实验报告3",
+            course = "数据结构通知群",
+            source = SignalSource.QQ,
+            deadline = LocalDateTime.of(2026, 12, 18, 23, 0),
+            raw = "@全体成员 数据结构实验报告3今晚23:00截止，请确认提交成功。",
+            method = "学习通"
+        )
+        val autoMerged = engine.evaluate(duplicateNotice, listOf(completed))
+        assertEquals(DedupDecision.AUTO_MERGE, autoMerged.decision)
+        assertNotNull(autoMerged.mergedItem)
+        assertEquals(SignalStatus.COMPLETED, autoMerged.mergedItem!!.status)
+        assertEquals(setOf(SignalSource.XUEXITONG, SignalSource.QQ), autoMerged.mergedItem!!.sources)
+        assertTrue(autoMerged.mergedItem!!.rawContent.contains("请确认提交成功"))
+
+        // 2. 高匹配且截止时间延后 -> SUSPECTED_UPDATE
+        val extendedNotice = makeSignal(
+            id = "c-3",
+            title = "数据结构实验三",
+            course = "数据结构",
+            source = SignalSource.QQ,
+            deadline = LocalDateTime.of(2026, 12, 21, 23, 59),
+            raw = "数据结构实验三延期至12月21日23:59，之前提交不完整的请修改",
+            method = "学习通"
+        )
+        val extendedResult = engine.evaluate(extendedNotice, listOf(completed))
+        assertEquals(DedupDecision.SUSPECTED_UPDATE, extendedResult.decision)
+        assertTrue(extendedResult.diffs.any { it.fieldName == "截止时间" })
+        assertEquals(SignalStatus.PENDING, extendedResult.mergedItem!!.status)
+
+        // 3. 高匹配且被打回重做（即使截止时间未变）-> SUSPECTED_UPDATE
+        val redoNotice = makeSignal(
+            id = "c-4",
+            title = "数据结构实验三",
+            course = "数据结构",
+            source = SignalSource.XUEXITONG,
+            deadline = LocalDateTime.of(2026, 12, 18, 23, 59),
+            raw = "【数据结构】数据结构实验三（打回重做）截止：2026-12-18 23:59",
+            method = "学习通"
+        )
+        val redoResult = engine.evaluate(redoNotice, listOf(completed))
+        assertEquals(DedupDecision.SUSPECTED_UPDATE, redoResult.decision)
+        assertTrue(redoResult.diffs.any { it.fieldName == "任务状态" })
+        assertEquals(SignalStatus.PENDING, redoResult.mergedItem!!.status)
+
+        // 4. 与 COMPLETED 仅中等相似度 -> KEEP_SEPARATE（不弹待合并骚扰）
+        val mediumOnly = makeSignal(
+            id = "c-5",
+            title = "数据结构课设分组名单",
+            course = "数据结构通知群",
+            source = SignalSource.WECHAT,
+            deadline = LocalDateTime.of(2026, 12, 18, 22, 0),
+            raw = "提交数据结构课设分组名单"
+        )
+        assertEquals(DedupDecision.KEEP_SEPARATE, engine.evaluate(mediumOnly, listOf(completed)).decision)
     }
 }

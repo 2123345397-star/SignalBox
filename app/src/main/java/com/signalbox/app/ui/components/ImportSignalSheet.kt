@@ -11,10 +11,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -47,6 +51,7 @@ import com.signalbox.domain.model.SignalItem
 import com.signalbox.domain.model.SignalSource
 import com.signalbox.domain.parser.XiaoQPromptTemplates
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -59,6 +64,9 @@ fun ImportSignalSheet(
     preview: ImportPreviewState,
     errorMessage: String? = null,
     isSubmitting: Boolean = false,
+    isParsingPreview: Boolean = false,
+    isLargeImportActive: Boolean = false,
+    largeImportCharCount: Int = 0,
     isExternalOcrRunning: Boolean = false,
     onRawTextChange: (String) -> Unit,
     onCourseHintChange: (String) -> Unit,
@@ -73,17 +81,29 @@ fun ImportSignalSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var isLocalProcessing by remember { mutableStateOf(false) }
+    var localTaskJob by remember { mutableStateOf<Job?>(null) }
+    var localTaskToken by remember { mutableStateOf(0L) }
     val isBusy = isSubmitting || isLocalProcessing || isExternalOcrRunning
+
+    fun cancelLocalTasks() {
+        localTaskToken++
+        localTaskJob?.cancel()
+        localTaskJob = null
+        isLocalProcessing = false
+    }
 
     val txtPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
+        val token = ++localTaskToken
+        localTaskJob?.cancel()
         isLocalProcessing = true
-        scope.launch {
+        localTaskJob = scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { LocalImportMediaHelper.readTextFromUri(context, uri) }
+                runCatching { LocalImportMediaHelper.readTextFromUri(context.applicationContext, uri) }
             }
+            if (localTaskToken != token) return@launch
             isLocalProcessing = false
             result.onSuccess { content ->
                 if (content.isBlank()) {
@@ -101,32 +121,44 @@ fun ImportSignalSheet(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
+        val token = ++localTaskToken
+        localTaskJob?.cancel()
         isLocalProcessing = true
-        LocalImportMediaHelper.recognizeChineseTextFromUri(
-            context = context,
-            uri = uri,
-            onSuccess = { recognized ->
-                isLocalProcessing = false
+        localTaskJob = scope.launch {
+            val result = LocalImportMediaHelper.recognizeChineseTextFromUriSuspend(context.applicationContext, uri)
+            if (localTaskToken != token) return@launch
+            isLocalProcessing = false
+            result.onSuccess { recognized ->
                 onRawTextChange(recognized)
-            },
-            onError = { err ->
-                isLocalProcessing = false
-                onImportError(err)
+            }.onFailure { err ->
+                onImportError(err.message ?: "离线识别失败，请重试")
             }
-        )
+        }
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            cancelLocalTasks()
+            onDismiss()
+        },
         sheetState = sheetState
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
+                .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -138,8 +170,14 @@ fun ImportSignalSheet(
                     fontWeight = FontWeight.SemiBold
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (rawText.isNotBlank()) {
-                        TextButton(onClick = onClearDraft, enabled = !isBusy) {
+                    if (rawText.isNotBlank() || isLargeImportActive) {
+                        TextButton(
+                            onClick = {
+                                cancelLocalTasks()
+                                onClearDraft()
+                            },
+                            enabled = !isBusy
+                        ) {
                             Text("清空")
                         }
                     }
@@ -170,14 +208,20 @@ fun ImportSignalSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
-                    onClick = { txtPickerLauncher.launch(arrayOf("text/plain", "text/*")) },
+                    onClick = {
+                        runCatching { txtPickerLauncher.launch(arrayOf("text/plain", "text/*")) }
+                            .onFailure { onImportError("当前设备未找到可用的文件管理器应用") }
+                    },
                     enabled = !isBusy,
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("导入 QQ TXT")
                 }
                 OutlinedButton(
-                    onClick = { imageOcrLauncher.launch("image/*") },
+                    onClick = {
+                        runCatching { imageOcrLauncher.launch("image/*") }
+                            .onFailure { onImportError("当前设备未找到可用的相册或图片选择应用") }
+                    },
                     enabled = !isBusy,
                     modifier = Modifier.weight(1f)
                 ) {
@@ -185,9 +229,25 @@ fun ImportSignalSheet(
                 }
             }
 
+            if (isLargeImportActive) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "已载入大体积文本（共 $largeImportCharCount 字），下方仅展示前 2,000 字预览；点击确认导入将解析完整原文。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
             OutlinedTextField(
                 value = rawText,
                 onValueChange = onRawTextChange,
+                readOnly = isLargeImportActive,
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 4,
                 maxLines = 7,
@@ -242,6 +302,13 @@ fun ImportSignalSheet(
             HorizontalDivider()
 
             PreviewModeHeader(preview = preview)
+            if (isParsingPreview) {
+                Text(
+                    text = "正在后台解析预览...",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
 
             when (preview.mode) {
                 ImportPreviewMode.EMPTY -> {
@@ -301,26 +368,30 @@ fun ImportSignalSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedButton(
-                    onClick = onDismiss,
+                    onClick = {
+                        cancelLocalTasks()
+                        onDismiss()
+                    },
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("取消")
                 }
                 Button(
                     onClick = onConfirmImport,
-                    enabled = !isBusy,
+                    enabled = !isBusy && !isParsingPreview,
                     modifier = Modifier.weight(1.4f)
                 ) {
                     Text(
                         when {
                             isSubmitting -> "正在导入..."
+                            isParsingPreview -> "解析中..."
                             preview.items.isNotEmpty() -> "确认导入 (${preview.items.size} 条)"
                             else -> "确认导入"
                         }

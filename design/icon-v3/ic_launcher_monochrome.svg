@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Android 13+ Material You Monochrome Silhouette (pure #000000 on Alpha=0) -->
+  <!-- 5 distinct connected components: 3 converging dots + 248-deg U-notch inbox tray + embedded beacon core -->
+  <!-- Clear gaps: core-to-tray >= 94px (~3.3px@24), inter-dot >= 60px (~2.1px@24) -->
+  <circle cx="386" cy="308" r="36" fill="#000000"/>
+  <circle cx="512" cy="350" r="36" fill="#000000"/>
+  <circle cx="638" cy="308" r="36" fill="#000000"/>
+  <circle cx="512" cy="538" r="44" fill="#000000"/>
+  <path d="M 320 445 L 389.51 445 A 148 148 0 1 0 634.49 445 L 704 445 Q 726 445 726 467 L 726 668 A 50 50 0 0 1 676 718 L 348 718 A 50 50 0 0 1 298 668 L 298 467 Q 298 445 320 445 Z" fill="#000000"/>
+</svg>

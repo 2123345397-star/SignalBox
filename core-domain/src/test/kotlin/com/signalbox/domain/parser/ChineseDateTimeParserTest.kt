@@ -110,4 +110,43 @@ class ChineseDateTimeParserTest {
         assertNotNull(tomorrowMorning)
         assertEquals(LocalDateTime.of(2026, 12, 17, 8, 0), tomorrowMorning!!.dateTime)
     }
+
+    @Test
+    fun `ignores chapter numbers, versions, and decimal scores while parsing valid separator dates`() {
+        assertNull(ChineseDateTimeParser.parse("完成实验1.2报告", ref))
+        assertNull(ChineseDateTimeParser.parse("预习第3-4章内容", ref))
+        assertNull(ChineseDateTimeParser.parse("本次测验总分10.5分", ref))
+        assertNull(ChineseDateTimeParser.parse("请升级客户端至 v2.1.3 后使用", ref))
+
+        val slashDate = ChineseDateTimeParser.parse("请于12/25前提交实验1.2", ref)
+        assertNotNull(slashDate)
+        assertEquals(LocalDateTime.of(2026, 12, 25, 23, 59), slashDate!!.dateTime)
+
+        val dotDate = ChineseDateTimeParser.parse("12.25 18:00 截止", ref)
+        assertNotNull(dotDate)
+        assertEquals(LocalDateTime.of(2026, 12, 25, 18, 0), dotDate!!.dateTime)
+
+        val dashDate = ChineseDateTimeParser.parse("12-25 23:59 截止", ref)
+        assertNotNull(dashDate)
+        assertEquals(LocalDateTime.of(2026, 12, 25, 23, 59), dashDate!!.dateTime)
+
+        val cnDate = ChineseDateTimeParser.parse("第3-4章作业，总分10.5分，12月25日交", ref)
+        assertNotNull(cnDate)
+        assertEquals(LocalDateTime.of(2026, 12, 25, 23, 59), cnDate!!.dateTime)
+    }
+
+    @Test
+    fun `resolves Feb 29 into next leap year across year boundary`() {
+        val late2027 = LocalDateTime.of(2027, 12, 16, 10, 0)
+        val feb29 = ChineseDateTimeParser.parse("2月29日 18:00 截止", late2027)
+        assertNotNull(feb29)
+        assertEquals(LocalDateTime.of(2028, 2, 29, 18, 0), feb29!!.dateTime)
+
+        val feb29Slash = ChineseDateTimeParser.parse("2/29前提交", late2027)
+        assertNotNull(feb29Slash)
+        assertEquals(LocalDateTime.of(2028, 2, 29, 23, 59), feb29Slash!!.dateTime)
+
+        // 2026 与 2027 均非闰年，不应解析出非法日期
+        assertNull(ChineseDateTimeParser.parse("2月29日截止", ref))
+    }
 }

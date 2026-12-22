@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Android 13+ Material You Monochrome Silhouette (pure #000000 on transparent Alpha=0) -->
+  <!-- Negative-space separation guaranteed >= 32px on 1024 canvas for crisp 24x24px legibility -->
+
+  <!-- 1. Top 3 converging signal dots (V-formation, 68.7px inter-dot gap) -->
+  <circle cx="384" cy="286" r="34" fill="#000000"/>
+  <circle cx="512" cy="334" r="34" fill="#000000"/>
+  <circle cx="640" cy="286" r="34" fill="#000000"/>
+
+  <!-- 2. Embedded beacon core (r=46, 32px clear gap inside countdown ring) -->
+  <circle cx="512" cy="536" r="46" fill="#000000"/>
+
+  <!-- 3. Asymmetric 248° countdown time ring (r=92, stroke=28, 34px clear gap to tray wall) -->
+  <path d="M 597.30 570.46 A 92 92 0 1 1 512 444" fill="none" stroke="#000000" stroke-width="28" stroke-linecap="round"/>
+
+  <!-- 4. Open-top U-notched inbox tray hull -->
+  <path d="M 292 462 L 344 462 Q 372 462 372 490 L 372 536 A 140 140 0 0 0 652 536 L 652 490 Q 652 462 680 462 L 732 462 Q 762 462 762 492 L 740 668 Q 730.5 744 654 744 L 370 744 Q 293.5 744 284 668 L 262 492 Q 262 462 292 462 Z" fill="#000000"/>
+</svg>

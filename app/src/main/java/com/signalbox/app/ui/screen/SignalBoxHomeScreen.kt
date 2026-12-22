@@ -124,6 +124,7 @@ fun SignalBoxHomeScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val updateUiState by viewModel.updateUiState.collectAsState()
 
     var showImportSheet by remember { mutableStateOf(false) }
     var showQuickAddDialog by remember { mutableStateOf(false) }
@@ -136,49 +137,15 @@ fun SignalBoxHomeScreen(
     var namingTargetSignalId by remember { mutableStateOf<String?>(null) }
     var pendingOpenSuspectedUpdates by remember { mutableStateOf(false) }
     var isSharedOcrRunning by remember { mutableStateOf(false) }
+    var sharedOcrJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var sharedOcrToken by remember { mutableStateOf(0L) }
     var guardStatus by remember { mutableStateOf(NotificationPermissionHelper.readStatus(context)) }
 
-    var isCheckingUpdate by remember { mutableStateOf(false) }
-    var availableUpdate by remember { mutableStateOf<AppUpdateRelease?>(null) }
-    var showUpdateDialog by remember { mutableStateOf(false) }
-    var isDownloadingUpdate by remember { mutableStateOf(false) }
-    var updateDownloadProgress by remember { mutableStateOf(0f) }
-    var downloadedUpdateApk by remember { mutableStateOf<File?>(null) }
-    var updateErrorMessage by remember { mutableStateOf<String?>(null) }
-
-    fun triggerUpdateCheck(manual: Boolean) {
-        if (isCheckingUpdate) return
-        isCheckingUpdate = true
-        scope.launch {
-            val result = AppUpdateManager.checkForUpdate()
-            isCheckingUpdate = false
-            result.onSuccess { outcome ->
-                when (outcome) {
-                    is UpdateCheckOutcome.UpdateAvailable -> {
-                        availableUpdate = outcome.release
-                        downloadedUpdateApk = null
-                        updateErrorMessage = null
-                        showUpdateDialog = true
-                    }
-
-                    UpdateCheckOutcome.UpToDate -> {
-                        if (manual) {
-                            viewModel.showFeedback("当前已是最新版本（v${BuildConfig.VERSION_NAME}）")
-                        }
-                    }
-
-                    is UpdateCheckOutcome.InvalidManifest -> {
-                        if (manual) {
-                            viewModel.showFeedback("暂未检测到可安装的新版本（${outcome.reason}）")
-                        }
-                    }
-                }
-            }.onFailure { err ->
-                if (manual) {
-                    viewModel.showFeedback("检查更新失败：${err.localizedMessage ?: "请检查网络"}")
-                }
-            }
-        }
+    fun cancelSharedOcr() {
+        sharedOcrToken++
+        sharedOcrJob?.cancel()
+        sharedOcrJob = null
+        isSharedOcrRunning = false
     }
 
     val reminderConfigTarget = remember(reminderConfigTargetId, uiState.allSignals) {
@@ -255,11 +222,12 @@ fun SignalBoxHomeScreen(
             showNotificationSetupDialog = true
         }
         // 启动后静默检测一次阿里云自托管版本清单
-        triggerUpdateCheck(manual = false)
+        viewModel.checkForUpdate(manual = false)
     }
 
     LaunchedEffect(pendingSharedImport) {
         val payload = pendingSharedImport ?: return@LaunchedEffect
+        cancelSharedOcr()
         showQuickAddDialog = false
         showXuexitongLoginDialog = false
         showSuspectedUpdateDialog = false
@@ -281,20 +249,22 @@ fun SignalBoxHomeScreen(
             is SharedImportPayload.Image -> {
                 viewModel.clearImportDraft()
                 showImportSheet = true
+                val token = ++sharedOcrToken
                 isSharedOcrRunning = true
-                LocalImportMediaHelper.recognizeChineseTextFromUri(
-                    context = context,
-                    uri = payload.uri,
-                    onSuccess = { recognized ->
-                        isSharedOcrRunning = false
+                sharedOcrJob = scope.launch {
+                    val result = LocalImportMediaHelper.recognizeChineseTextFromUriSuspend(
+                        context = context.applicationContext,
+                        uri = payload.uri
+                    )
+                    if (sharedOcrToken != token || !showImportSheet) return@launch
+                    isSharedOcrRunning = false
+                    result.onSuccess { recognized ->
                         viewModel.updateImportRawText(recognized)
                         viewModel.showFeedback("截图离线 OCR 识别完成，请确认预览后导入")
-                    },
-                    onError = { err ->
-                        isSharedOcrRunning = false
-                        viewModel.setImportError(err)
+                    }.onFailure { err ->
+                        viewModel.setImportError(err.message ?: "离线识别失败，请重试")
                     }
-                )
+                }
             }
         }
         onConsumeSharedImport()
@@ -532,7 +502,8 @@ fun SignalBoxHomeScreen(
                             onToggleComplete = { viewModel.toggleSignalCompleted(item.id) },
                             onDelete = { viewModel.deleteSignal(item.id) },
                             onFixTruncation = {
-                                viewModel.clearImportError()
+                                cancelSharedOcr()
+                                viewModel.clearImportDraft()
                                 viewModel.updateImportCourseHint(item.courseOrGroup)
                                 if (item.primarySource == SignalSource.QQ || item.primarySource == SignalSource.WECHAT) {
                                     viewModel.updateSingleImportSource(item.primarySource)
@@ -560,11 +531,11 @@ fun SignalBoxHomeScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(enabled = !isCheckingUpdate) {
-                                if (availableUpdate != null) {
-                                    showUpdateDialog = true
+                            .clickable(enabled = !updateUiState.isChecking) {
+                                if (updateUiState.availableRelease != null) {
+                                    viewModel.openUpdateDialog()
                                 } else {
-                                    triggerUpdateCheck(manual = true)
+                                    viewModel.checkForUpdate(manual = true)
                                 }
                             }
                             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -580,12 +551,12 @@ fun SignalBoxHomeScreen(
                             )
                             Text(
                                 text = when {
-                                    availableUpdate != null -> "发现新版本 v${availableUpdate!!.versionName}，点击一键更新"
-                                    isCheckingUpdate -> "正在检查阿里云版本清单..."
+                                    updateUiState.availableRelease != null -> "发现新版本 v${updateUiState.availableRelease!!.versionName}，点击一键更新"
+                                    updateUiState.isChecking -> "正在检查阿里云版本清单..."
                                     else -> "纯本地处理 · 阿里云自托管更新"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (availableUpdate != null) {
+                                color = if (updateUiState.availableRelease != null) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     SignalBoxPalette.InkMuted
@@ -594,7 +565,7 @@ fun SignalBoxHomeScreen(
                         }
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = if (availableUpdate != null) {
+                            color = if (updateUiState.availableRelease != null) {
                                 MaterialTheme.colorScheme.primaryContainer
                             } else {
                                 SignalBoxPalette.CardMutedSurface
@@ -602,13 +573,13 @@ fun SignalBoxHomeScreen(
                         ) {
                             Text(
                                 text = when {
-                                    availableUpdate != null -> "去更新"
-                                    isCheckingUpdate -> "检查中"
+                                    updateUiState.availableRelease != null -> "去更新"
+                                    updateUiState.isChecking -> "检查中"
                                     else -> "检查更新"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (availableUpdate != null) {
+                                color = if (updateUiState.availableRelease != null) {
                                     MaterialTheme.colorScheme.onPrimaryContainer
                                 } else {
                                     SignalBoxPalette.InkSecondary
@@ -630,15 +601,22 @@ fun SignalBoxHomeScreen(
             preview = uiState.importPreview,
             errorMessage = uiState.importError,
             isSubmitting = uiState.isSubmitting,
+            isParsingPreview = uiState.isParsingImportPreview,
+            isLargeImportActive = uiState.isLargeImportActive,
+            largeImportCharCount = uiState.largeImportCharCount,
             isExternalOcrRunning = isSharedOcrRunning,
             onRawTextChange = viewModel::updateImportRawText,
             onCourseHintChange = viewModel::updateImportCourseHint,
             onSingleImportSourceChange = viewModel::updateSingleImportSource,
-            onClearDraft = viewModel::clearImportDraft,
+            onClearDraft = {
+                cancelSharedOcr()
+                viewModel.clearImportDraft()
+            },
             onClipboardEmpty = { viewModel.setImportError("剪贴板为空，请先复制群通知或小Q总结") },
             onImportError = viewModel::setImportError,
             onConfirmImport = {
                 viewModel.confirmImport { summary ->
+                    cancelSharedOcr()
                     showImportSheet = false
                     when {
                         summary.suspectedUpdateCount > 0 -> showSuspectedUpdateDialog = true
@@ -647,6 +625,7 @@ fun SignalBoxHomeScreen(
                 }
             },
             onDismiss = {
+                cancelSharedOcr()
                 viewModel.clearImportError()
                 showImportSheet = false
             }
@@ -686,6 +665,7 @@ fun SignalBoxHomeScreen(
     if (showSuspectedUpdateDialog && uiState.suspectedUpdates.isNotEmpty()) {
         SuspectedUpdateDialog(
             records = uiState.suspectedUpdates,
+            inFlightRecordIds = uiState.inFlightMergeRecordIds,
             onOverwrite = viewModel::applySuspectedUpdate,
             onKeepOriginal = viewModel::dismissSuspectedUpdate,
             onDismiss = { showSuspectedUpdateDialog = false }
@@ -703,6 +683,7 @@ fun SignalBoxHomeScreen(
 
     if (showXuexitongLoginDialog) {
         XuexitongLoginDialog(
+            clearExistingCookies = uiState.isXuexitongConnected,
             onLoginSuccess = { cookieHeader ->
                 showXuexitongLoginDialog = false
                 viewModel.onXuexitongLoginSuccess(cookieHeader) { summary ->
@@ -727,6 +708,7 @@ fun SignalBoxHomeScreen(
     if (reminderConfigTarget != null) {
         ReminderConfigDialog(
             item = reminderConfigTarget,
+            isSaving = uiState.isSavingReminderConfig,
             onSave = { offsetsHours, customPoints ->
                 viewModel.updateSignalReminders(
                     signalId = reminderConfigTarget.id,
@@ -766,59 +748,17 @@ fun SignalBoxHomeScreen(
         )
     }
 
-    val targetRelease = availableUpdate
-    if (showUpdateDialog && targetRelease != null) {
+    val targetRelease = updateUiState.availableRelease
+    if (updateUiState.showDialog && targetRelease != null) {
         AppUpdateDialog(
             release = targetRelease,
-            isDownloading = isDownloadingUpdate,
-            downloadProgress = updateDownloadProgress,
-            downloadedApk = downloadedUpdateApk,
-            errorMessage = updateErrorMessage,
-            onStartUpdate = {
-                if (isDownloadingUpdate) return@AppUpdateDialog
-                isDownloadingUpdate = true
-                updateDownloadProgress = 0f
-                updateErrorMessage = null
-                scope.launch {
-                    val downloadResult = AppUpdateManager.downloadAndVerifyApk(
-                        context = context,
-                        release = targetRelease,
-                        onProgress = { progress -> updateDownloadProgress = progress }
-                    )
-                    isDownloadingUpdate = false
-                    downloadResult.onSuccess { apkFile ->
-                        downloadedUpdateApk = apkFile
-                        val launchRes = runCatching {
-                            AppUpdateManager.launchInstaller(context, apkFile)
-                        }.getOrElse { err ->
-                            updateErrorMessage = "拉起安装器失败：${err.localizedMessage ?: "请重试"}"
-                            return@onSuccess
-                        }
-                        if (launchRes == InstallLaunchResult.NEED_UNKNOWN_SOURCES_PERMISSION) {
-                            updateErrorMessage = "已打开系统授权页，请允许「信标箱」安装未知应用后返回点击「立即安装」"
-                        }
-                    }.onFailure { err ->
-                        updateErrorMessage = err.localizedMessage ?: "下载更新失败，请重试"
-                    }
-                }
-            },
-            onInstallDownloaded = {
-                val apk = downloadedUpdateApk ?: return@AppUpdateDialog
-                val launchRes = runCatching {
-                    AppUpdateManager.launchInstaller(context, apk)
-                }.getOrElse { err ->
-                    updateErrorMessage = "拉起安装器失败：${err.localizedMessage ?: "请重试"}"
-                    return@AppUpdateDialog
-                }
-                if (launchRes == InstallLaunchResult.NEED_UNKNOWN_SOURCES_PERMISSION) {
-                    updateErrorMessage = "请先在系统设置中开启「允许来自此来源的应用」，返回后再点「立即安装」"
-                } else {
-                    updateErrorMessage = null
-                }
-            },
-            onDismiss = {
-                showUpdateDialog = false
-            }
+            isDownloading = updateUiState.isDownloading,
+            downloadProgress = updateUiState.downloadProgress,
+            downloadedApk = updateUiState.downloadedApk,
+            errorMessage = updateUiState.errorMessage,
+            onStartUpdate = { viewModel.startUpdateDownload(context) },
+            onInstallDownloaded = { viewModel.installDownloadedUpdate(context) },
+            onDismiss = { viewModel.dismissUpdateDialog() }
         )
     }
 }

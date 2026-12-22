@@ -3,6 +3,7 @@
     [string]$SshTarget = "root@47.114.104.30",
     [string]$RemoteDir = "/opt/SignalBox",
     [string]$BaseUrl = "http://47.114.104.30/signalbox/",
+    [string]$IdentityFile = "",
     [switch]$SkipBuild,
     [switch]$SkipUpload
 )
@@ -93,12 +94,29 @@ Write-Host "==> Generated $versionJsonPath" -ForegroundColor Green
 Write-Host $jsonText
 
 if (-not $SkipUpload) {
+    $resolvedKey = $IdentityFile
+    if (-not $resolvedKey -and $env:SIGNALBOX_SSH_KEY) {
+        $resolvedKey = $env:SIGNALBOX_SSH_KEY
+    }
+    if (-not $resolvedKey) {
+        $pemFiles = @(Get-ChildItem "$env:USERPROFILE\.ssh" -Filter "*.pem" -File -ErrorAction SilentlyContinue)
+        if ($pemFiles.Count -eq 1) {
+            $resolvedKey = $pemFiles[0].FullName
+        }
+    }
+    $scpArgs = @()
+    if ($resolvedKey) {
+        if (-not (Test-Path $resolvedKey)) { throw "SSH key not found: $resolvedKey" }
+        Write-Host "==> Using SSH key: $resolvedKey" -ForegroundColor Cyan
+        $scpArgs += @('-i', $resolvedKey)
+    }
+
     Write-Host "==> Uploading APK first (atomic rollout order) to ${SshTarget}:${RemoteDir}/ ..." -ForegroundColor Cyan
-    & scp $dstApk "${SshTarget}:${RemoteDir}/$apkFileName"
+    & scp @scpArgs $dstApk "${SshTarget}:${RemoteDir}/$apkFileName"
     if ($LASTEXITCODE -ne 0) { throw "scp APK upload failed" }
 
     Write-Host "==> Uploading version.json to ${SshTarget}:${RemoteDir}/ ..." -ForegroundColor Cyan
-    & scp $versionJsonPath "${SshTarget}:${RemoteDir}/version.json"
+    & scp @scpArgs $versionJsonPath "${SshTarget}:${RemoteDir}/version.json"
     if ($LASTEXITCODE -ne 0) { throw "scp version.json upload failed" }
 
     Write-Host "==> Published! Check: ${normalizedBase}version.json" -ForegroundColor Green
