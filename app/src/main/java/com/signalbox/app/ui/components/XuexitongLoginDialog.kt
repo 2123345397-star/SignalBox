@@ -181,6 +181,7 @@ fun XuexitongLoginDialog(
     var explanationMeta by remember { mutableStateOf<String?>(null) }
     var explainError by remember { mutableStateOf<String?>(null) }
     var isExplaining by remember { mutableStateOf(false) }
+    var explainRequestId by remember { mutableIntStateOf(0) }
 
     fun showHint(msg: String) {
         floatingHint = msg
@@ -198,6 +199,8 @@ fun XuexitongLoginDialog(
         val examDetected = StudyPageGuard.isExamPage(url = url, title = title, bodySnippet = snippet)
         isExamPageBlocked = examDetected
         if (examDetected) {
+            explainRequestId++
+            isExplaining = false
             showStudySheet = false
             if (browseMode && studyAssistantSettings.enabled) {
                 statusNotice = "当前为考试页，小信箱悬浮球已自动隐藏"
@@ -224,13 +227,52 @@ fun XuexitongLoginDialog(
         }
     }
 
-    fun extractQuestionFromWebView() {
+    fun requestExplain(rawQuestion: String) {
+        val client = studyAssistantClient
+        if (client == null || !studyAssistantSettings.isReady) {
+            onOpenStudySettings()
+            return
+        }
+        val cleaned = StudyPageGuard.sanitizeQuestionText(rawQuestion)
+        if (!StudyPageGuard.isStudyAssistantAllowed(currentUrl, currentTitle, currentSnippet) ||
+            StudyPageGuard.isExamPage(currentUrl, currentTitle, cleaned)
+        ) {
+            applyPageGuard(currentUrl, currentTitle, cleaned)
+            return
+        }
+        if (cleaned.length < 4) {
+            explainError = "未读取到完整题干，请划选题目或点「粘贴题目」"
+            return
+        }
+        val reqId = ++explainRequestId
+        isExplaining = true
+        explainError = null
+        explanationText = null
+        explanationMeta = null
+        scope.launch {
+            val result = client.explainQuestion(questionText = cleaned)
+            if (isDisposed.get() || reqId != explainRequestId) return@launch
+            isExplaining = false
+            result.onSuccess { res ->
+                explanationText = res.explanation
+                val quotaHint = res.remainingToday?.let { " · 今日剩余约 $it 次" }.orEmpty()
+                explanationMeta = "模型：${res.model}$quotaHint"
+                showHint("AI 分析完成")
+            }.onFailure { err ->
+                explainError = err.localizedMessage ?: "网络较慢，请稍后重试"
+            }
+        }
+    }
+
+    fun extractQuestionFromWebView(autoExplain: Boolean = true) {
         val webView = webViewRef ?: return
         if (isDisposed.get()) return
         if (!StudyPageGuard.isStudyAssistantAllowed(currentUrl, currentTitle, currentSnippet)) {
             applyPageGuard(currentUrl, currentTitle, currentSnippet)
             return
         }
+        explainRequestId++
+        isExplaining = false
         explainError = null
         explanationText = null
         explanationMeta = null
@@ -244,6 +286,14 @@ fun XuexitongLoginDialog(
             }
             questionDraft = cleaned
             showStudySheet = true
+            if (autoExplain) {
+                if (cleaned.length >= 4) {
+                    showHint("已读取题目，正在解析…")
+                    requestExplain(cleaned)
+                } else {
+                    explainError = "未读取到完整题干，请划选题目或点「粘贴题目」"
+                }
+            }
         }
     }
 
@@ -260,6 +310,8 @@ fun XuexitongLoginDialog(
             ?.toString()
             ?.trim()
             .orEmpty()
+        explainRequestId++
+        isExplaining = false
         explainError = null
         explanationText = null
         explanationMeta = null
@@ -515,53 +567,32 @@ fun XuexitongLoginDialog(
             explanationMeta = explanationMeta,
             errorMessage = explainError,
             onQuestionTextChange = {
+                explainRequestId++
+                isExplaining = false
                 questionDraft = it
                 explainError = null
             },
-            onReExtract = { extractQuestionFromWebView() },
+            onReExtract = { extractQuestionFromWebView(autoExplain = true) },
             onPasteFromClipboard = { clip ->
                 val cleaned = StudyPageGuard.sanitizeQuestionText(clip)
                 if (StudyPageGuard.isExamPage(currentUrl, currentTitle, cleaned)) {
                     explainError = "检测到考试内容，已拒绝解析"
                     return@StudyExplainSheet
                 }
+                explainRequestId++
+                isExplaining = false
                 questionDraft = cleaned
                 explainError = null
                 explanationText = null
                 showHint("剪贴板已填入，点击生成解析")
             },
-            onExplain = {
-                val client = studyAssistantClient
-                if (client == null || !studyAssistantSettings.isReady) {
-                    onOpenStudySettings()
-                    return@StudyExplainSheet
-                }
-                if (!StudyPageGuard.isStudyAssistantAllowed(currentUrl, currentTitle, currentSnippet) ||
-                    StudyPageGuard.isExamPage(currentUrl, currentTitle, questionDraft)
-                ) {
-                    applyPageGuard(currentUrl, currentTitle, questionDraft)
-                    return@StudyExplainSheet
-                }
-                if (isExplaining) return@StudyExplainSheet
-                isExplaining = true
-                explainError = null
-                explanationText = null
-                explanationMeta = null
-                scope.launch {
-                    val result = client.explainQuestion(questionText = questionDraft)
-                    isExplaining = false
-                    result.onSuccess { res ->
-                        explanationText = res.explanation
-                        val quotaHint = res.remainingToday?.let { " · 今日剩余约 $it 次" }.orEmpty()
-                        explanationMeta = "模型：${res.model}$quotaHint"
-                        showHint("AI 分析完成")
-                    }.onFailure { err ->
-                        explainError = err.localizedMessage ?: "网络较慢，请稍后重试"
-                    }
-                }
-            },
+            onExplain = { requestExplain(questionDraft) },
             onFeedback = ::showHint,
-            onDismiss = { showStudySheet = false }
+            onDismiss = {
+                explainRequestId++
+                isExplaining = false
+                showStudySheet = false
+            }
         )
     }
 }
