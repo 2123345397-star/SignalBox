@@ -37,6 +37,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -57,27 +58,33 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.signalbox.app.R
 import com.signalbox.app.data.local.FloatingBallMode
 import com.signalbox.app.data.local.StudyAssistantSettings
+import com.signalbox.app.data.local.StudyHistoryEntry
 import com.signalbox.domain.service.StudySolutionParser
 import kotlinx.coroutines.delay
-import kotlin.math.abs
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
+
+private val historyTimeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
 /**
  * 苹果磨砂玻璃风格应用内小信箱悬浮组件（仅限于 SignalBox 内置学习通 WebView）。
- * 支持三模式（小球 / 工具栏 / 隐藏）、拖动贴边、闲置半透明、双击切模式、长按菜单、向边缘滑隐藏。
+ * 透明度直接作用于背景/边框/图标，绝不对带 shadowElevation 的外层加 .alpha()，彻底杜绝正方形边框伪影。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -89,6 +96,7 @@ fun StudyMailboxFloatingWidget(
     onModeChange: (FloatingBallMode) -> Unit,
     onOpenExtractSheet: () -> Unit,
     onOpenPasteSheet: () -> Unit,
+    onOpenHistorySheet: () -> Unit,
     onOpenSettings: () -> Unit,
     onFeedback: (String) -> Unit
 ) {
@@ -137,8 +145,8 @@ fun StudyMailboxFloatingWidget(
     )
     val targetAlpha = when {
         showQuickMenu || isDragging -> 0.96f
-        mode == FloatingBallMode.HIDDEN -> 0.62f
-        isIdleDimmed -> settings.opacity.coerceAtMost(0.36f)
+        mode == FloatingBallMode.HIDDEN -> 0.68f
+        isIdleDimmed -> settings.opacity.coerceAtMost(0.42f)
         else -> settings.opacity
     }
     val animatedAlpha by animateFloatAsState(
@@ -147,11 +155,13 @@ fun StudyMailboxFloatingWidget(
         label = "floatingBallAlpha"
     )
 
-    // Apple-inspired translucent frosted glass palette
-    val glassBg = if (isDark) Color(0xFF1C2029) else Color(0xFFFDFEFF)
-    val glassBorder = if (isDark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.88f)
-    val iconTint = if (isDark) Color(0xFFE6EEFF) else Color(0xFF3154D1)
+    val glassBase = if (isDark) Color(0xFF1C2029) else Color(0xFFFDFEFF)
+    val borderBase = if (isDark) Color.White else Color.White
+    val iconBase = if (isDark) Color(0xFFE6EEFF) else Color(0xFF3154D1)
     val textColor = if (isDark) Color(0xFFF1F5F9) else Color(0xFF182032)
+    val borderAlpha = (if (isDark) 0.24f else 0.90f) * animatedAlpha.coerceIn(0.45f, 1f)
+    val iconAlpha = (animatedAlpha + 0.16f).coerceIn(0.55f, 1f)
+    val crispElevation = if (isDragging || animatedAlpha >= 0.7f) 8.dp else 0.dp
 
     when (mode) {
         FloatingBallMode.HIDDEN -> {
@@ -168,15 +178,15 @@ fun StudyMailboxFloatingWidget(
                 onClick = {
                     interactionTick++
                     onModeChange(FloatingBallMode.BALL)
-                    onFeedback("点击小信箱打开解析")
+                    onFeedback("点击小信箱识别当前页")
                 },
                 shape = shape,
-                color = iconTint.copy(alpha = 0.82f),
-                shadowElevation = 4.dp,
+                color = iconBase.copy(alpha = 0.80f),
+                shadowElevation = 0.dp,
                 modifier = Modifier
                     .offset { IntOffset(handleX.roundToInt(), handleY.roundToInt()) }
-                    .alpha(animatedAlpha)
                     .size(width = 10.dp, height = 64.dp)
+                    .clip(shape)
                     .pointerInput(dockedRight) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
@@ -191,7 +201,7 @@ fun StudyMailboxFloatingWidget(
         }
 
         FloatingBallMode.TOOLBAR -> {
-            val barWidthPx = with(density) { 246.dp.toPx() }
+            val barWidthPx = with(density) { 290.dp.toPx() }
             val barHeightPx = with(density) { 46.dp.toPx() }
             val barX = if (dockedRight) {
                 (maxWidthPx - barWidthPx - marginPx).coerceAtLeast(marginPx)
@@ -199,16 +209,17 @@ fun StudyMailboxFloatingWidget(
                 marginPx
             }
             val barY = animatedY.coerceIn(marginPx, (maxHeightPx - barHeightPx - bottomSafePx).coerceAtLeast(marginPx))
+            val barShape = RoundedCornerShape(23.dp)
 
             Surface(
-                shape = RoundedCornerShape(23.dp),
-                color = glassBg,
-                border = BorderStroke(1.dp, glassBorder),
-                shadowElevation = 10.dp,
+                shape = barShape,
+                color = glassBase.copy(alpha = animatedAlpha.coerceAtLeast(0.76f)),
+                border = BorderStroke(1.dp, borderBase.copy(alpha = borderAlpha)),
+                shadowElevation = crispElevation,
                 modifier = Modifier
                     .offset { IntOffset(barX.roundToInt(), barY.roundToInt()) }
-                    .alpha(animatedAlpha)
                     .height(46.dp)
+                    .clip(barShape)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 8.dp),
@@ -221,25 +232,29 @@ fun StudyMailboxFloatingWidget(
                             onModeChange(FloatingBallMode.BALL)
                         },
                         shape = CircleShape,
-                        color = iconTint.copy(alpha = if (isDark) 0.2f else 0.12f),
+                        color = iconBase.copy(alpha = if (isDark) 0.2f else 0.12f),
                         modifier = Modifier.size(34.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_launcher_monochrome),
                                 contentDescription = "小信箱",
-                                tint = iconTint,
+                                tint = iconBase.copy(alpha = iconAlpha),
                                 modifier = Modifier.size(26.dp)
                             )
                         }
                     }
-                    ToolbarActionText("读题", textColor) {
+                    ToolbarActionText("识页", textColor) {
                         interactionTick++
                         onOpenExtractSheet()
                     }
                     ToolbarActionText("粘贴", textColor) {
                         interactionTick++
                         onOpenPasteSheet()
+                    }
+                    ToolbarActionText("历史", textColor) {
+                        interactionTick++
+                        onOpenHistorySheet()
                     }
                     ToolbarActionText("隐藏", textColor.copy(alpha = 0.72f)) {
                         onModeChange(FloatingBallMode.HIDDEN)
@@ -258,14 +273,15 @@ fun StudyMailboxFloatingWidget(
                 modifier = Modifier
                     .offset { IntOffset(animatedX.roundToInt(), animatedY.roundToInt()) }
             ) {
+                // 直接对背景色与边框施加 alpha，避免外层 alpha layer 露出方形阴影角
                 Surface(
                     shape = CircleShape,
-                    color = glassBg,
-                    border = BorderStroke(1.2.dp, glassBorder),
-                    shadowElevation = 10.dp,
+                    color = glassBase.copy(alpha = animatedAlpha),
+                    border = BorderStroke(1.2.dp, borderBase.copy(alpha = borderAlpha)),
+                    shadowElevation = crispElevation,
                     modifier = Modifier
-                        .alpha(animatedAlpha)
                         .size(ballDp)
+                        .clip(CircleShape)
                         .pointerInput(maxWidthPx, maxHeightPx, ballSizePx, settings.autoEdgeSnap) {
                             detectDragGestures(
                                 onDragStart = {
@@ -320,8 +336,8 @@ fun StudyMailboxFloatingWidget(
                         Icon(
                             painter = painterResource(R.drawable.ic_launcher_monochrome),
                             contentDescription = "小信箱解析助手",
-                            tint = iconTint,
-                            modifier = Modifier.size(ballDp * 0.82f)
+                            tint = iconBase.copy(alpha = iconAlpha),
+                            modifier = Modifier.size(ballDp * 0.80f)
                         )
                     }
                 }
@@ -331,7 +347,7 @@ fun StudyMailboxFloatingWidget(
                     onDismissRequest = { showQuickMenu = false }
                 ) {
                     DropdownMenuItem(
-                        text = { Text("读取当前题") },
+                        text = { Text("识别当前页面") },
                         onClick = {
                             showQuickMenu = false
                             onOpenExtractSheet()
@@ -342,6 +358,13 @@ fun StudyMailboxFloatingWidget(
                         onClick = {
                             showQuickMenu = false
                             onOpenPasteSheet()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("历史记录") },
+                        onClick = {
+                            showQuickMenu = false
+                            onOpenHistorySheet()
                         }
                     )
                     DropdownMenuItem(
@@ -361,7 +384,7 @@ fun StudyMailboxFloatingWidget(
                     )
                     HorizontalDivider()
                     DropdownMenuItem(
-                        text = { Text("悬浮球设置") },
+                        text = { Text("设置") },
                         onClick = {
                             showQuickMenu = false
                             onOpenSettings()
@@ -428,10 +451,15 @@ fun StudyExplainSheet(
     explanationText: String?,
     explanationMeta: String?,
     errorMessage: String?,
+    historyEntries: List<StudyHistoryEntry> = emptyList(),
+    initialTabHistory: Boolean = false,
     onQuestionTextChange: (String) -> Unit,
     onReExtract: () -> Unit,
     onPasteFromClipboard: (String) -> Unit,
     onExplain: () -> Unit,
+    onOpenHistoryEntry: (StudyHistoryEntry) -> Unit = {},
+    onDeleteHistoryEntry: (String) -> Unit = {},
+    onClearHistory: () -> Unit = {},
     onFeedback: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -444,6 +472,8 @@ fun StudyExplainSheet(
     val answerAccent = if (isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
     val knowledgeBg = if (isDark) Color(0xFF16302B) else Color(0xFFE6F7F2)
     val knowledgeAccent = if (isDark) Color(0xFF6EE7B7) else Color(0xFF0E7C66)
+
+    var showHistoryTab by remember(initialTabHistory) { mutableStateOf(initialTabHistory) }
 
     fun copyToClipboard(label: String, text: String, toast: String) {
         val clipboard = context.getSystemService(ClipboardManager::class.java)
@@ -498,7 +528,7 @@ fun StudyExplainSheet(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "粘贴或读取单题 · 不自动作答提交",
+                            text = "结果自动存入本地历史 · 不自动作答提交",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -518,117 +548,74 @@ fun StudyExplainSheet(
                 }
             }
 
-            // Quick action chips
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilledTonalButton(
-                    onClick = {
-                        val clipboard = context.getSystemService(ClipboardManager::class.java)
-                        val clip = clipboard?.primaryClip
-                            ?.takeIf { it.itemCount > 0 }
-                            ?.getItemAt(0)
-                            ?.coerceToText(context)
-                            ?.toString()
-                            ?.trim()
-                            .orEmpty()
-                        if (clip.isBlank()) {
-                            onFeedback("剪贴板为空，请先复制题目")
-                        } else {
-                            onPasteFromClipboard(clip)
-                        }
-                    },
-                    enabled = !isExplaining,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("粘贴题目")
-                }
-                OutlinedButton(
-                    onClick = onReExtract,
-                    enabled = !isExplaining,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("读当前题")
-                }
-                if (questionText.isNotBlank()) {
-                    TextButton(
-                        onClick = { onQuestionTextChange("") },
-                        enabled = !isExplaining
+            // Tab Switcher: 解析 / 历史
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !showHistoryTab,
+                    onClick = { showHistoryTab = false },
+                    label = { Text("当前解析") }
+                )
+                FilterChip(
+                    selected = showHistoryTab,
+                    onClick = { showHistoryTab = true },
+                    label = { Text("历史 (${historyEntries.size})") }
+                )
+            }
+
+            if (showHistoryTab) {
+                if (historyEntries.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = cardBg,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("清空")
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("暂无历史记录", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "每次识别完题目后，答案与解析会自动保存在这里",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                }
-            }
-
-            OutlinedTextField(
-                value = questionText,
-                onValueChange = onQuestionTextChange,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                minLines = 3,
-                maxLines = 6,
-                label = { Text("题目内容（支持复制粘贴或裁剪）") },
-                placeholder = { Text("复制题目后点「粘贴题目」，或直接在此输入单道练习题") }
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(0.9f)
-                ) {
-                    Text("收起")
-                }
-                Button(
-                    onClick = onExplain,
-                    enabled = !isExplaining && questionText.trim().length >= 4,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3154D1)),
-                    modifier = Modifier.weight(1.6f)
-                ) {
-                    if (isExplaining) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = Color.White
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "共 ${historyEntries.size} 条本地记录（点击查看全文）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("正在分析…")
-                    } else {
-                        Text("生成答案与解析")
+                        TextButton(onClick = onClearHistory) {
+                            Text("清空历史", color = MaterialTheme.colorScheme.error)
+                        }
                     }
-                }
-            }
 
-            errorMessage?.let { msg ->
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(12.dp)
-                    )
-                }
-            }
-
-            explanationText?.let { raw ->
-                val card = remember(raw) { StudySolutionParser.parse(raw) }
-
-                if (card.isStructured) {
-                    if (card.answer.isNotBlank()) {
+                    historyEntries.forEach { entry ->
+                        val parsed = remember(entry.explanation) { StudySolutionParser.parse(entry.explanation) }
+                        val timeText = remember(entry.createdAtMillis) {
+                            if (entry.createdAtMillis > 0L) {
+                                Instant.ofEpochMilli(entry.createdAtMillis)
+                                    .atZone(ZoneId.systemDefault())
+                                    .format(historyTimeFormatter)
+                            } else {
+                                ""
+                            }
+                        }
                         Surface(
+                            onClick = {
+                                onOpenHistoryEntry(entry)
+                                showHistoryTab = false
+                            },
                             shape = RoundedCornerShape(16.dp),
-                            color = answerBg,
+                            color = cardBg,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -641,74 +628,240 @@ fun StudyExplainSheet(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "参考答案 · 仅供练习核对",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = answerAccent,
-                                        fontWeight = FontWeight.SemiBold
+                                        text = entry.pageTitle.ifBlank { "学习通练习" } +
+                                            if (timeText.isNotBlank()) " · $timeText" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
                                     TextButton(
-                                        onClick = { copyToClipboard("参考答案", card.answer, "已复制参考答案") }
+                                        onClick = { onDeleteHistoryEntry(entry.id) }
                                     ) {
-                                        Text("复制答案", style = MaterialTheme.typography.labelMedium)
+                                        Text("删除", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                                 Text(
-                                    text = card.answer,
-                                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp),
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isDark) Color.White else Color(0xFF0F2167)
+                                    text = entry.question.replace('\n', ' '),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
+                                if (parsed.answer.isNotBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = answerBg
+                                    ) {
+                                        Text(
+                                            text = "参考答案：${parsed.answer}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = answerAccent,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
+                }
+            } else {
+                // Quick action chips
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(ClipboardManager::class.java)
+                            val clip = clipboard?.primaryClip
+                                ?.takeIf { it.itemCount > 0 }
+                                ?.getItemAt(0)
+                                ?.coerceToText(context)
+                                ?.toString()
+                                ?.trim()
+                                .orEmpty()
+                            if (clip.isBlank()) {
+                                onFeedback("剪贴板为空，请先复制题目")
+                            } else {
+                                onPasteFromClipboard(clip)
+                            }
+                        },
+                        enabled = !isExplaining,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("粘贴题目")
+                    }
+                    OutlinedButton(
+                        onClick = onReExtract,
+                        enabled = !isExplaining,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("识别当前页")
+                    }
+                    if (questionText.isNotBlank()) {
+                        TextButton(
+                            onClick = { onQuestionTextChange("") },
+                            enabled = !isExplaining
+                        ) {
+                            Text("清空")
+                        }
+                    }
+                }
 
-                    if (card.knowledgePoint.isNotBlank()) {
-                        SolutionSectionCard(
-                            title = "核心知识点",
-                            content = card.knowledgePoint,
-                            containerColor = knowledgeBg,
-                            titleColor = knowledgeAccent
+                OutlinedTextField(
+                    value = questionText,
+                    onValueChange = onQuestionTextChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    minLines = 3,
+                    maxLines = 6,
+                    label = { Text("当前页面提取内容（支持多题与手动裁剪）") },
+                    placeholder = { Text("点小信箱自动读取当前页题目，或直接粘贴练习题") }
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(0.9f)
+                    ) {
+                        Text("收起")
+                    }
+                    Button(
+                        onClick = onExplain,
+                        enabled = !isExplaining && questionText.trim().length >= 4,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3154D1)),
+                        modifier = Modifier.weight(1.6f)
+                    ) {
+                        if (isExplaining) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("正在分析…")
+                        } else {
+                            Text("生成答案与解析")
+                        }
+                    }
+                }
+
+                errorMessage?.let { msg ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(12.dp)
                         )
                     }
-                    if (card.approach.isNotBlank()) {
+                }
+
+                explanationText?.let { raw ->
+                    val card = remember(raw) { StudySolutionParser.parse(raw) }
+
+                    if (card.isStructured) {
+                        if (card.answer.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = answerBg,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "参考答案 · 仅供练习核对",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = answerAccent,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        TextButton(
+                                            onClick = { copyToClipboard("参考答案", card.answer, "已复制参考答案") }
+                                        ) {
+                                            Text("复制答案", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                    Text(
+                                        text = card.answer,
+                                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp),
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isDark) Color.White else Color(0xFF0F2167)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (card.knowledgePoint.isNotBlank()) {
+                            SolutionSectionCard(
+                                title = "核心知识点",
+                                content = card.knowledgePoint,
+                                containerColor = knowledgeBg,
+                                titleColor = knowledgeAccent
+                            )
+                        }
+                        if (card.approach.isNotBlank()) {
+                            SolutionSectionCard(
+                                title = "解题思路",
+                                content = card.approach,
+                                containerColor = cardBg,
+                                titleColor = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        if (card.steps.isNotBlank()) {
+                            SolutionSectionCard(
+                                title = "分步解析",
+                                content = card.steps,
+                                containerColor = cardBg,
+                                titleColor = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    } else {
                         SolutionSectionCard(
-                            title = "解题思路",
-                            content = card.approach,
+                            title = "当前页题目解析",
+                            content = card.rawFallback.ifBlank { raw },
                             containerColor = cardBg,
                             titleColor = MaterialTheme.colorScheme.primary
                         )
                     }
-                    if (card.steps.isNotBlank()) {
-                        SolutionSectionCard(
-                            title = "分步解析",
-                            content = card.steps,
-                            containerColor = cardBg,
-                            titleColor = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                } else {
-                    SolutionSectionCard(
-                        title = "解答与解析",
-                        content = card.rawFallback.ifBlank { raw },
-                        containerColor = cardBg,
-                        titleColor = MaterialTheme.colorScheme.primary
-                    )
-                }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = explanationMeta.orEmpty().ifBlank { "Signal 思考模型" },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    TextButton(
-                        onClick = { copyToClipboard("答案与解析", raw, "已复制全部解析") }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("复制全部")
+                        Text(
+                            text = (explanationMeta.orEmpty().ifBlank { "Signal 思考模型" }) + " · 已存历史",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(
+                            onClick = { copyToClipboard("答案与解析", raw, "已复制全部解析") }
+                        ) {
+                            Text("复制全部")
+                        }
                     }
                 }
             }

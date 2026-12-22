@@ -11,7 +11,7 @@ import java.net.URI
  */
 object StudyPageGuard {
 
-    const val DEFAULT_MAX_QUESTION_CHARS = 2500
+    const val DEFAULT_MAX_QUESTION_CHARS = 6000
 
     private val examPathRegex = Regex(
         """/(?:exam|exam-ans|examination|onlineexam|reversionpapermark|startexam|testpaper|papermark)(?:/|$|\?|_)|/exam/test|/mooc2-ans/exam|/course/exam|/work/exam""",

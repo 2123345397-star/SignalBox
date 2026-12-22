@@ -5,6 +5,7 @@ import com.signalbox.app.data.local.AssignmentNamingStore
 import com.signalbox.app.data.local.ReminderPreferencesStore
 import com.signalbox.app.data.local.SignalBoxDatabase
 import com.signalbox.app.data.local.StudyAssistantStore
+import com.signalbox.app.data.local.StudyHistoryStore
 import com.signalbox.app.data.repository.SignalRepository
 import com.signalbox.app.data.study.StudyAssistantClient
 import com.signalbox.app.data.xuexitong.XuexitongCookieStore
@@ -65,6 +66,10 @@ class SignalBoxApp : Application() {
 
     val studyAssistantClient: StudyAssistantClient by lazy {
         StudyAssistantClient()
+    }
+
+    val studyHistoryStore: StudyHistoryStore by lazy {
+        StudyHistoryStore(applicationContext)
     }
 
     override fun onCreate() {

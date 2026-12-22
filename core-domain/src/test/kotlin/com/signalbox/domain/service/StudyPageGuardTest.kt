@@ -96,8 +96,8 @@ class StudyPageGuardTest {
         val raw = "  1.   什么是死锁？ \r\n\r\n   A. 互斥\t\tB. 请求与保持  "
         assertEquals("1. 什么是死锁？\nA. 互斥 B. 请求与保持", StudyPageGuard.sanitizeQuestionText(raw))
 
-        val huge = "题".repeat(3000)
-        assertEquals(2500, StudyPageGuard.sanitizeQuestionText(huge).length)
+        val huge = "题".repeat(7000)
+        assertEquals(6000, StudyPageGuard.sanitizeQuestionText(huge).length)
     }
 
     @Test

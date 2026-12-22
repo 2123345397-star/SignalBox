@@ -30,4 +30,21 @@ class StudySolutionParserTest {
         assertFalse(card.isStructured)
         assertEquals("本题考察链表插入复杂度，答案为 O(1)。", card.rawFallback)
     }
+
+    @Test
+    fun `preserves numbered multi-question response without mixing answers`() {
+        val multi = """
+            第1题：
+            【参考答案】B
+            【分步解析】栈是后进先出。
+
+            第2题：
+            【参考答案】A
+            【分步解析】队列是先进先出。
+        """.trimIndent()
+        val card = StudySolutionParser.parse(multi)
+        assertFalse(card.isStructured)
+        assertTrue(card.rawFallback.contains("第1题"))
+        assertTrue(card.rawFallback.contains("第2题"))
+    }
 }

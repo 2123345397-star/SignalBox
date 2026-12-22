@@ -26,6 +26,11 @@ object StudySolutionParser {
         if (matches.isEmpty()) {
             return StudySolutionCard(rawFallback = cleaned)
         }
+        // 多题输出（含多个【参考答案】）保留原编号排版，避免跨题拼接混淆
+        val answerTagCount = matches.count { it.groupValues[1] == "参考答案" || it.groupValues[1] == "答案" }
+        if (answerTagCount >= 2) {
+            return StudySolutionCard(rawFallback = cleaned)
+        }
 
         var answer = ""
         var knowledge = ""
