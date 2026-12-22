@@ -26,7 +26,8 @@ class StudyAssistantClient(
 ) {
 
     suspend fun explainQuestion(
-        questionText: String
+        questionText: String,
+        fastMode: Boolean = false
     ): Result<StudyExplanationResult> = withContext(Dispatchers.IO) {
         try {
             val endpoint = StudyPageGuard.validateProxyEndpoint(proxyUrl, allowedHost)
@@ -37,7 +38,10 @@ class StudyAssistantClient(
                 return@withContext Result.failure(IllegalArgumentException("题目太短，请粘贴完整题干"))
             }
 
-            val payload = JSONObject().put("question", cleanedQuestion).toString()
+            val payload = JSONObject()
+                .put("question", cleanedQuestion)
+                .put("mode", if (fastMode) "fast" else "detail")
+                .toString()
             val bodyBytes = payload.toByteArray(StandardCharsets.UTF_8)
             val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"

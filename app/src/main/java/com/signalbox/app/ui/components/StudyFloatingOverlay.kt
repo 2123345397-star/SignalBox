@@ -16,6 +16,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -443,13 +445,15 @@ fun FloatingHintBanner(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun StudyExplainSheet(
     questionText: String,
     isExplaining: Boolean,
     explainingProgress: String? = null,
     detectedQuestionCount: Int = 0,
+    fastAnswerMode: Boolean = true,
+    onFastAnswerModeChange: (Boolean) -> Unit = {},
     explanationText: String?,
     explanationMeta: String?,
     errorMessage: String?,
@@ -672,6 +676,26 @@ fun StudyExplainSheet(
                     }
                 }
             } else {
+                // Quick mode toggle: fast answers vs detailed explanation
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = fastAnswerMode,
+                        onClick = { onFastAnswerModeChange(true) },
+                        enabled = !isExplaining,
+                        label = { Text("极速只看答案") }
+                    )
+                    FilterChip(
+                        selected = !fastAnswerMode,
+                        onClick = { onFastAnswerModeChange(false) },
+                        enabled = !isExplaining,
+                        label = { Text("带解析") }
+                    )
+                }
+
                 // Quick action chips
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -763,7 +787,7 @@ fun StudyExplainSheet(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(explainingProgress?.takeIf { it.isNotBlank() } ?: "正在分析…")
                         } else {
-                            Text("生成答案与解析")
+                            Text(if (fastAnswerMode) "极速出答案" else "生成答案与解析")
                         }
                     }
                 }
@@ -784,9 +808,59 @@ fun StudyExplainSheet(
                 }
 
                 explanationText?.let { raw ->
+                    val compactAnswers = remember(raw) { StudySolutionParser.parseCompactAnswers(raw) }
                     val card = remember(raw) { StudySolutionParser.parse(raw) }
 
-                    if (card.isStructured) {
+                    if (compactAnswers.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = answerBg,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "按原题号速查（共 ${compactAnswers.size} 题 · 仅供练习核对）",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = answerAccent,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    compactAnswers.forEach { (num, ans) ->
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = cardBg,
+                                            border = BorderStroke(1.dp, answerAccent.copy(alpha = 0.25f))
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = num,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                                Text(
+                                                    text = ans,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = answerAccent,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (card.isStructured) {
                         if (card.answer.isNotBlank()) {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),

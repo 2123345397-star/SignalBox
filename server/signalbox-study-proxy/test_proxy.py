@@ -31,8 +31,10 @@ class StudyProxyTest(unittest.TestCase):
         )
         self.called_questions = []
 
-        def fake_upstream(cfg: ProxyConfig, q: str) -> str:
-            self.called_questions.append((cfg.glm_model, q))
+        def fake_upstream(cfg: ProxyConfig, q: str, mode: str = "detail") -> str:
+            self.called_questions.append((cfg.glm_model, q, mode))
+            if mode == "fast":
+                return "第7题｜B\n第8题｜A"
             return "【知识点】二叉树性质\n【解题思路】逐层翻倍\n【分步解析】第k层最多 2^(k-1) 个结点。"
 
         self.server = ThreadingHTTPServer(
@@ -95,6 +97,13 @@ class StudyProxyTest(unittest.TestCase):
         status3, _ = self._post({"question": "什么是队列的先进先出？"})
         self.assertEqual(status3, 429)
 
+    def test_fast_mode_passes_through_and_keeps_original_numbers(self) -> None:
+        status, res = self._post({"question": "7. 栈特点？\n8. 队列特点？", "mode": "fast"})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.called_questions[0][2], "fast")
+        self.assertIn("第7题｜B", res["explanation"])
+        self.assertIn("第8题｜A", res["explanation"])
+
     def test_tokenless_mode_still_enforces_exam_block_and_limits(self) -> None:
         open_cfg = ProxyConfig(
             host="127.0.0.1",
@@ -109,7 +118,7 @@ class StudyProxyTest(unittest.TestCase):
         open_limiter = RateLimiter(5, 1, 3, clock=lambda: self.now)
         srv = ThreadingHTTPServer(
             ("127.0.0.1", 0),
-            make_handler(open_cfg, open_limiter, upstream_fn=lambda c, q: "【参考答案】8\n【分步解析】2^3=8"),
+            make_handler(open_cfg, open_limiter, upstream_fn=lambda c, q, m="detail": "【参考答案】8\n【分步解析】2^3=8"),
         )
         th = threading.Thread(target=srv.serve_forever, daemon=True)
         th.start()

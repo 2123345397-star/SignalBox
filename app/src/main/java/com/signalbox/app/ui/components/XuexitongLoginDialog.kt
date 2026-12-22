@@ -55,8 +55,13 @@ import com.signalbox.app.data.xuexitong.XuexitongCookieStore
 import com.signalbox.app.data.xuexitong.XuexitongSyncClient
 import com.signalbox.domain.service.StudyPageGuard
 import com.signalbox.domain.service.StudySolutionParser
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.util.concurrent.atomic.AtomicBoolean
@@ -67,8 +72,11 @@ private const val XUEXITONG_OFFICIAL_HOME_URL = "https://i.chaoxing.com/base"
 private const val XUEXITONG_MOBILE_UA =
     "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
-private const val MAX_BATCH_CHARS = 3_000
-private const val MAX_QUESTIONS_PER_BATCH = 5
+private const val FAST_MAX_BATCH_CHARS = 5_500
+private const val FAST_MAX_QUESTIONS_PER_BATCH = 12
+private const val DETAIL_MAX_BATCH_CHARS = 3_000
+private const val DETAIL_MAX_QUESTIONS_PER_BATCH = 5
+private const val MAX_CONCURRENT_BATCHES = 3
 
 private const val JS_PAGE_GUARD_PROBE = """
 (function() {
@@ -239,6 +247,7 @@ fun XuexitongLoginDialog(
     var explanationMeta by remember { mutableStateOf<String?>(null) }
     var explainError by remember { mutableStateOf<String?>(null) }
     var isExplaining by remember { mutableStateOf(false) }
+    var fastAnswerMode by remember { mutableStateOf(true) }
     var explainingProgress by remember { mutableStateOf<String?>(null) }
     var explainRequestId by remember { mutableIntStateOf(0) }
 
@@ -332,17 +341,21 @@ fun XuexitongLoginDialog(
             explainError = "未读取到完整题目，请划选或点「粘贴题目」"
             return
         }
+        val useFastMode = fastAnswerMode
+        val maxBatchChars = if (useFastMode) FAST_MAX_BATCH_CHARS else DETAIL_MAX_BATCH_CHARS
+        val maxPerBatch = if (useFastMode) FAST_MAX_QUESTIONS_PER_BATCH else DETAIL_MAX_QUESTIONS_PER_BATCH
+
         val sourceBlocks = when {
             !blocksOverride.isNullOrEmpty() -> blocksOverride
             extractedBlocks.isNotEmpty() -> extractedBlocks
             else -> StudySolutionParser.splitRawTextIntoQuestionBlocks(cleanedFull)
-        }.map { StudyPageGuard.sanitizeQuestionText(it, maxChars = MAX_BATCH_CHARS) }
+        }.map { StudyPageGuard.sanitizeQuestionText(it, maxChars = maxBatchChars) }
             .filter { it.length >= 4 }
 
         val batches = StudySolutionParser.splitQuestionBatches(
             blocks = sourceBlocks,
-            maxQuestionsPerBatch = MAX_QUESTIONS_PER_BATCH,
-            maxBatchChars = MAX_BATCH_CHARS
+            maxQuestionsPerBatch = maxPerBatch,
+            maxBatchChars = maxBatchChars
         )
         if (batches.isEmpty()) {
             explainError = "未读取到有效题目，请划选或点「粘贴题目」"
@@ -352,49 +365,70 @@ fun XuexitongLoginDialog(
         val reqId = ++explainRequestId
         isExplaining = true
         explainingProgress = if (batches.size > 1) {
-            "正在识别第 1/${batches.size} 批（共 ${sourceBlocks.size} 题）…"
+            "并发加速中 0/${batches.size} 批（共 ${sourceBlocks.size} 题）…"
         } else {
-            "正在分析…"
+            if (useFastMode) "极速作答中…" else "正在分析…"
         }
         explainError = null
         explanationText = null
         explanationMeta = null
         val savedTitle = currentTitle.ifBlank { "学习通练习" }
         scope.launch {
-            val collectedParts = mutableListOf<String>()
+            val orderedParts = arrayOfNulls<String>(batches.size)
+            var completedCount = 0
             var resolvedModel = "Signal 思考模型"
             var failedMessage: String? = null
-            for (index in batches.indices) {
-                if (isDisposed.get() || reqId != explainRequestId) return@launch
-                if (batches.size > 1) {
-                    explainingProgress = "正在识别第 ${index + 1}/${batches.size} 批（共 ${sourceBlocks.size} 题）…"
+            var examBlockedInRun = false
+            val semaphore = Semaphore(MAX_CONCURRENT_BATCHES)
+
+            supervisorScope {
+                val jobs = mutableListOf<kotlinx.coroutines.Job>()
+                val deferreds = batches.mapIndexed { index, batch ->
+                    async {
+                        semaphore.withPermit {
+                            if (isDisposed.get() || reqId != explainRequestId || examBlockedInRun) return@withPermit
+                            val batchText = batch.joinToString(StudySolutionParser.BATCH_SEPARATOR)
+                            val result = client.explainQuestion(
+                                questionText = batchText,
+                                fastMode = useFastMode
+                            )
+                            if (isDisposed.get() || reqId != explainRequestId || examBlockedInRun) return@withPermit
+                            val failure = result.exceptionOrNull()
+                            if (failure != null) {
+                                val msg = failure.localizedMessage ?: "分析超时，请先划选单题再试"
+                                if (failedMessage == null) failedMessage = msg
+                                if (msg.contains("考试")) {
+                                    examBlockedInRun = true
+                                    jobs.forEach { it.cancel() }
+                                    applyPageGuard(currentUrl, currentTitle, batchText)
+                                }
+                                return@withPermit
+                            }
+                            val res = result.getOrThrow()
+                            resolvedModel = res.model.ifBlank { "Signal 思考模型" }
+                            orderedParts[index] = res.explanation.trim()
+                            completedCount++
+                            explanationText = orderedParts.filterNotNull().joinToString("\n")
+                            explanationMeta = if (batches.size > 1) {
+                                "$resolvedModel · 已完成 $completedCount/${batches.size} 批"
+                            } else {
+                                resolvedModel
+                            }
+                            if (batches.size > 1) {
+                                explainingProgress = "已完成 $completedCount/${batches.size} 批（共 ${sourceBlocks.size} 题）…"
+                            }
+                        }
+                    }.also { jobs.add(it) }
                 }
-                val batchText = batches[index].joinToString(StudySolutionParser.BATCH_SEPARATOR)
-                val result = client.explainQuestion(questionText = batchText)
-                if (isDisposed.get() || reqId != explainRequestId) return@launch
-                val failure = result.exceptionOrNull()
-                if (failure != null) {
-                    failedMessage = failure.localizedMessage ?: "分析超时，请先划选单题再试"
-                    if (failedMessage.contains("考试")) {
-                        applyPageGuard(currentUrl, currentTitle, batchText)
-                    }
-                    break
-                }
-                val res = result.getOrThrow()
-                resolvedModel = res.model.ifBlank { "Signal 思考模型" }
-                collectedParts.add(res.explanation.trim())
-                explanationText = collectedParts.joinToString("\n\n")
-                explanationMeta = if (batches.size > 1) {
-                    "$resolvedModel · 已完成 ${index + 1}/${batches.size} 批"
-                } else {
-                    resolvedModel
-                }
+                deferreds.awaitAll()
             }
+
             if (isDisposed.get() || reqId != explainRequestId) return@launch
             isExplaining = false
             explainingProgress = null
-            if (collectedParts.isNotEmpty()) {
-                val combined = collectedParts.joinToString("\n\n")
+            val nonNullParts = orderedParts.filterNotNull()
+            if (nonNullParts.isNotEmpty()) {
+                val combined = nonNullParts.joinToString("\n")
                 app.studyHistoryStore.addEntry(
                     question = cleanedFull,
                     explanation = combined,
@@ -402,14 +436,14 @@ fun XuexitongLoginDialog(
                 )
             }
             if (failedMessage != null) {
-                explainError = if (collectedParts.isNotEmpty()) {
-                    "已完成 ${collectedParts.size}/${batches.size} 批，后续中断：$failedMessage"
+                explainError = if (nonNullParts.isNotEmpty()) {
+                    "已完成 ${nonNullParts.size}/${batches.size} 批，部分中断：$failedMessage"
                 } else {
                     failedMessage
                 }
             } else {
                 showHint(
-                    if (batches.size > 1) "已解析全部 ${sourceBlocks.size} 题并存入历史"
+                    if (batches.size > 1) "已极速返回 ${sourceBlocks.size} 题并存入历史"
                     else "AI 分析完成，已存历史"
                 )
             }
@@ -814,6 +848,8 @@ fun XuexitongLoginDialog(
             isExplaining = isExplaining,
             explainingProgress = explainingProgress,
             detectedQuestionCount = extractedBlocks.size.takeIf { it > 0 } ?: detectedQuestionCount,
+            fastAnswerMode = fastAnswerMode,
+            onFastAnswerModeChange = { fastAnswerMode = it },
             explanationText = explanationText,
             explanationMeta = explanationMeta,
             errorMessage = explainError,

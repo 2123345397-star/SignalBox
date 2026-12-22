@@ -18,7 +18,29 @@ object StudySolutionParser {
 
     private val sectionHeaderRegex = Regex("""【(参考答案|答案|知识点|解题思路|分步解析|解析)】""")
     private val numberedQuestionStartRegex = Regex("""^(?:第\s*\d+\s*题|\d{1,3}\s*[.、．)）])""")
+    private val compactAnswerLineRegex = Regex("""^第\s*(\d+)\s*题\s*[｜|:：]\s*(.+)$""")
     const val BATCH_SEPARATOR = "\n\n---\n\n"
+
+    /**
+     * 解析极速模式返回的 `第7题｜B` 紧凑答案行，按原题号保留，供卡片网格快速核对。
+     */
+    fun parseCompactAnswers(rawText: String): List<Pair<String, String>> {
+        val lines = rawText.replace("\r\n", "\n").replace('\r', '\n')
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return emptyList()
+        val items = mutableListOf<Pair<String, String>>()
+        for (line in lines) {
+            val match = compactAnswerLineRegex.matchEntire(line) ?: return emptyList()
+            val number = match.groupValues[1]
+            val answer = match.groupValues[2].trim()
+            if (answer.isNotBlank()) {
+                items.add(number to answer)
+            }
+        }
+        return items
+    }
 
     /**
      * 将单页抓取或用户粘贴的多题文本切分为独立题块，保留每题自带的原题号。

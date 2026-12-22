@@ -75,4 +75,16 @@ class StudySolutionParserTest {
         assertEquals(2, batches[2].size)
         assertTrue(batches[2][1].startsWith("12."))
     }
+
+    @Test
+    fun `parses compact fast-mode answer lines preserving original numbers`() {
+        val raw = """
+            第7题｜B
+            第8题｜A,C
+            第12题｜正确
+        """.trimIndent()
+        val parsed = StudySolutionParser.parseCompactAnswers(raw)
+        assertEquals(listOf("7" to "B", "8" to "A,C", "12" to "正确"), parsed)
+        assertTrue(StudySolutionParser.parseCompactAnswers("第7题｜B\n解析：这是详细说明").isEmpty())
+    }
 }
