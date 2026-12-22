@@ -8,6 +8,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -240,13 +241,20 @@ class StrongReminderActivity : ComponentActivity() {
             }
         }
 
-        // 播放系统默认闹铃铃声
+        val reminderPrefs = (application as? SignalBoxApp)?.reminderPreferencesStore?.settingsState?.value
+
+        // 播放用户选定的铃声/音乐（未选或失效时回退系统默认闹铃）
         runCatching {
-            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            val customUri = reminderPrefs?.ringtoneUri
+                ?.takeIf { it.isNotBlank() }
+                ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            val defaultUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            if (alarmUri != null) {
-                val ringtone = RingtoneManager.getRingtone(applicationContext, alarmUri)
+            val candidateUri = customUri ?: defaultUri
+            if (candidateUri != null) {
+                val ringtone = RingtoneManager.getRingtone(applicationContext, candidateUri)
+                    ?: defaultUri?.let { RingtoneManager.getRingtone(applicationContext, it) }
                 if (ringtone != null) {
                     ringtone.audioAttributes = alarmAudioAttributes
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -258,32 +266,34 @@ class StrongReminderActivity : ComponentActivity() {
             }
         }
 
-        // 启动节奏强震动（兼容 minSdk 26 至 API 36）
-        runCatching {
-            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                getSystemService(VibratorManager::class.java)?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            }
-            if (vibrator != null && vibrator.hasVibrator()) {
-                val timings = longArrayOf(0L, 550L, 280L, 550L, 280L, 800L, 600L)
-                val amplitudes = intArrayOf(0, 255, 0, 220, 0, 255, 0)
-                val effect = if (vibrator.hasAmplitudeControl()) {
-                    VibrationEffect.createWaveform(timings, amplitudes, 0)
-                } else {
-                    VibrationEffect.createWaveform(timings, 0)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    val attrs = VibrationAttributes.Builder()
-                        .setUsage(VibrationAttributes.USAGE_ALARM)
-                        .build()
-                    vibrator.vibrate(effect, attrs)
+        // 启动节奏强震动（遵循用户在设置里的震动开关）
+        if (reminderPrefs?.vibrateEnabled != false) {
+            runCatching {
+                val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    getSystemService(VibratorManager::class.java)?.defaultVibrator
                 } else {
                     @Suppress("DEPRECATION")
-                    vibrator.vibrate(effect, alarmAudioAttributes)
+                    getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
                 }
-                activeVibrator = vibrator
+                if (vibrator != null && vibrator.hasVibrator()) {
+                    val timings = longArrayOf(0L, 550L, 280L, 550L, 280L, 800L, 600L)
+                    val amplitudes = intArrayOf(0, 255, 0, 220, 0, 255, 0)
+                    val effect = if (vibrator.hasAmplitudeControl()) {
+                        VibrationEffect.createWaveform(timings, amplitudes, 0)
+                    } else {
+                        VibrationEffect.createWaveform(timings, 0)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val attrs = VibrationAttributes.Builder()
+                            .setUsage(VibrationAttributes.USAGE_ALARM)
+                            .build()
+                        vibrator.vibrate(effect, attrs)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        vibrator.vibrate(effect, alarmAudioAttributes)
+                    }
+                    activeVibrator = vibrator
+                }
             }
         }
 

@@ -74,7 +74,7 @@ class StudyAssistantClient(
                 if (explanation.isBlank()) {
                     return@withContext Result.failure(IllegalStateException("模型未返回有效解析"))
                 }
-                val model = json?.optString("model")?.ifBlank { "glm-4-flash" } ?: "glm-4-flash"
+                val model = json?.optString("model")?.ifBlank { "Signal 思考模型" } ?: "Signal 思考模型"
                 val remaining = if (json != null && json.has("remainingToday")) {
                     json.optInt("remainingToday")
                 } else {

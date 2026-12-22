@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -84,6 +85,8 @@ import com.signalbox.app.ui.components.QuickAddDialog
 import com.signalbox.app.ui.components.ReminderConfigDialog
 import com.signalbox.app.ui.components.ScrollDrivenRevealCard
 import com.signalbox.app.ui.components.SignalCard
+import com.signalbox.app.ui.components.SignalSkeletonCard
+import com.signalbox.app.ui.components.StaggeredSpringItem
 import com.signalbox.app.ui.components.SuspectedUpdateDialog
 import com.signalbox.app.ui.components.XuexitongLoginDialog
 import com.signalbox.app.ui.theme.SignalBoxPalette
@@ -129,6 +132,7 @@ fun SignalBoxHomeScreen(
     val updateUiState by viewModel.updateUiState.collectAsState()
     val app = context.applicationContext as SignalBoxApp
     val studyAssistantSettings by app.studyAssistantStore.settingsState.collectAsState()
+    val reminderPreferences by app.reminderPreferencesStore.settingsState.collectAsState()
 
     var showImportSheet by remember { mutableStateOf(false) }
     var showQuickAddDialog by remember { mutableStateOf(false) }
@@ -345,11 +349,14 @@ fun SignalBoxHomeScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item(key = "hero-header") {
-                MeshGradientHeroCard(
-                    pendingCount = metrics.pendingCount,
-                    urgentCount = metrics.urgentCount,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
+                StaggeredSpringItem(index = 0) {
+                    MeshGradientHeroCard(
+                        pendingCount = metrics.pendingCount,
+                        urgentCount = metrics.urgentCount,
+                        onSettingsClick = { showStudyAssistantSettingsDialog = true },
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                }
             }
 
             item(key = "bento-dashboard") {
@@ -472,118 +479,81 @@ fun SignalBoxHomeScreen(
                 )
             }
 
-            if (uiState.visibleSignals.isEmpty()) {
+            if (!uiState.hasLoadedInitialData || (uiState.isSyncingXuexitong && uiState.visibleSignals.isEmpty())) {
+                items(3, key = { "skeleton-$it" }) { idx ->
+                    StaggeredSpringItem(index = idx) {
+                        SignalSkeletonCard(modifier = Modifier.padding(horizontal = 16.dp))
+                    }
+                }
+            } else if (uiState.visibleSignals.isEmpty()) {
                 item(key = "empty-state-card") {
-                    BentoCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                    ) {
-                        Column(
+                    StaggeredSpringItem(index = 0) {
+                        BentoCard(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = 34.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                .padding(horizontal = 16.dp)
                         ) {
-                            Text(
-                                text = "当前筛选下暂无待办",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = SignalBoxPalette.InkPrimary
-                            )
-                            Text(
-                                text = "使用上方「导入 / 小Q」或「极速添加」录入重要 DDL",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SignalBoxPalette.InkMuted
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 34.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (uiState.isXuexitongConnected && uiState.selectedFilter == SourceFilter.ALL) {
+                                        "学习通已同步，暂无待办事项"
+                                    } else {
+                                        "当前筛选下暂无待办"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SignalBoxPalette.InkPrimary
+                                )
+                                Text(
+                                    text = if (uiState.isXuexitongConnected && uiState.selectedFilter == SourceFilter.ALL) {
+                                        "已自动清理演示数据，有新作业或群通知时会自动出现"
+                                    } else {
+                                        "使用上方「导入 / 小Q」或「极速添加」录入重要 DDL"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SignalBoxPalette.InkMuted
+                                )
+                            }
                         }
                     }
                 }
             } else {
-                items(uiState.visibleSignals, key = { it.id }) { item ->
-                    ScrollDrivenRevealCard(
-                        itemKey = item.id,
-                        listState = listState,
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    ) {
-                        SignalCard(
-                            item = item,
-                            now = uiState.currentNow,
-                            hasConflict = item.id in uiState.conflictIds,
-                            conflictDescription = uiState.conflictDescriptions[item.id],
-                            onToggleComplete = { viewModel.toggleSignalCompleted(item.id) },
-                            onDelete = { viewModel.deleteSignal(item.id) },
-                            onFixTruncation = {
-                                cancelSharedOcr()
-                                viewModel.clearImportDraft()
-                                viewModel.updateImportCourseHint(item.courseOrGroup)
-                                if (item.primarySource == SignalSource.QQ || item.primarySource == SignalSource.WECHAT) {
-                                    viewModel.updateSingleImportSource(item.primarySource)
-                                }
-                                showImportSheet = true
-                            },
-                            onConfigureReminders = {
-                                reminderConfigTargetId = item.id
-                            },
-                            onOpenNamingTool = {
-                                namingTargetSignalId = item.id
-                                showNamingDialog = true
-                            }
-                        )
-                    }
-                }
-            }
-
-            item(key = "study-assistant-entry") {
-                BentoCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showStudyAssistantSettingsDialog = true }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "小信箱解析助手（glm-4-flash）",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = SignalBoxPalette.InkPrimary
-                            )
-                            Text(
-                                text = if (studyAssistantSettings.isReady) {
-                                    "已开启 · 免口令直连 · 考试页自动隐藏"
-                                } else {
-                                    "已关闭 · 仅保留待办信标功能"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SignalBoxPalette.InkMuted
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (studyAssistantSettings.isReady) {
-                                SignalBoxPalette.StatusConnectedSoft
-                            } else {
-                                SignalBoxPalette.CardMutedSurface
-                            }
+                itemsIndexed(uiState.visibleSignals, key = { _, it -> it.id }) { idx, item ->
+                    StaggeredSpringItem(index = idx) {
+                        ScrollDrivenRevealCard(
+                            itemKey = item.id,
+                            listState = listState,
+                            modifier = Modifier.padding(horizontal = 16.dp)
                         ) {
-                            Text(
-                                text = if (studyAssistantSettings.isReady) "已开启" else "设置",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (studyAssistantSettings.isReady) {
-                                    SignalBoxPalette.StatusConnected
-                                } else {
-                                    SignalBoxPalette.InkSecondary
+                            SignalCard(
+                                item = item,
+                                now = uiState.currentNow,
+                                hasConflict = item.id in uiState.conflictIds,
+                                conflictDescription = uiState.conflictDescriptions[item.id],
+                                onToggleComplete = { viewModel.toggleSignalCompleted(item.id) },
+                                onDelete = { viewModel.deleteSignal(item.id) },
+                                onFixTruncation = {
+                                    cancelSharedOcr()
+                                    viewModel.clearImportDraft()
+                                    viewModel.updateImportCourseHint(item.courseOrGroup)
+                                    if (item.primarySource == SignalSource.QQ || item.primarySource == SignalSource.WECHAT) {
+                                        viewModel.updateSingleImportSource(item.primarySource)
+                                    }
+                                    showImportSheet = true
                                 },
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                onConfigureReminders = {
+                                    reminderConfigTargetId = item.id
+                                },
+                                onOpenNamingTool = {
+                                    namingTargetSignalId = item.id
+                                    showNamingDialog = true
+                                }
                             )
                         }
                     }
@@ -772,12 +742,31 @@ fun SignalBoxHomeScreen(
     if (showStudyAssistantSettingsDialog) {
         StudyAssistantSettingsDialog(
             settings = studyAssistantSettings,
+            reminderPreferences = reminderPreferences,
+            isXuexitongConnected = uiState.isXuexitongConnected,
             onSave = { updated ->
                 app.studyAssistantStore.saveSettings(updated)
                 viewModel.showFeedback(
-                    if (updated.enabled) "已开启小信箱解析助手（考试页自动隐藏）" else "已关闭，仅保留待办信标功能"
+                    if (updated.enabled) "已保存设置并开启小信箱助手" else "已保存设置（仅保留待办信标）"
                 )
             },
+            onSaveReminderPreferences = { updatedReminder ->
+                app.reminderPreferencesStore.save(updatedReminder)
+            },
+            onOpenNotificationGuard = {
+                showStudyAssistantSettingsDialog = false
+                showNotificationSetupDialog = true
+            },
+            onClearDemoSignals = {
+                viewModel.clearDemoSignals()
+            },
+            onDisconnectXuexitong = {
+                viewModel.disconnectXuexitong()
+            },
+            onCheckUpdate = {
+                viewModel.checkForUpdate(manual = true)
+            },
+            onFeedback = viewModel::showFeedback,
             onDismiss = { showStudyAssistantSettingsDialog = false }
         )
     }

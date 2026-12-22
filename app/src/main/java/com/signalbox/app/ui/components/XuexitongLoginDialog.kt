@@ -57,8 +57,10 @@ import org.json.JSONTokener
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val XUEXITONG_LOGIN_URL =
-    "https://passport2.chaoxing.com/login?fid=&newversion=true&refer=https%3A%2F%2Fi.chaoxing.com"
-private const val XUEXITONG_HOME_URL = "https://i.chaoxing.com/base"
+    "https://passport2.chaoxing.com/mlogin?loginType=1&newversion=true&fid=&refer=https%3A%2F%2Fi.mooc.chaoxing.com"
+private const val XUEXITONG_HOME_URL = "https://mooc2-ans.chaoxing.com/mooc2-ans/visit/courses/list"
+private const val XUEXITONG_MOBILE_UA =
+    "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
 private const val JS_PAGE_GUARD_PROBE = """
 (function() {
@@ -255,8 +257,7 @@ fun XuexitongLoginDialog(
             isExplaining = false
             result.onSuccess { res ->
                 explanationText = res.explanation
-                val quotaHint = res.remainingToday?.let { " · 今日剩余约 $it 次" }.orEmpty()
-                explanationMeta = "模型：${res.model}$quotaHint"
+                explanationMeta = res.model.ifBlank { "Signal 思考模型" }
                 showHint("AI 分析完成")
             }.onFailure { err ->
                 explainError = err.localizedMessage ?: "网络较慢，请稍后重试"
@@ -621,6 +622,13 @@ private fun createSecureChaoxingWebView(
         )
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
+        settings.useWideViewPort = true
+        settings.loadWithOverviewMode = true
+        settings.setSupportZoom(true)
+        settings.builtInZoomControls = true
+        settings.displayZoomControls = false
+        settings.textZoom = 100
+        settings.userAgentString = XUEXITONG_MOBILE_UA
         settings.allowFileAccess = false
         settings.allowContentAccess = false
         settings.setSupportMultipleWindows(false)

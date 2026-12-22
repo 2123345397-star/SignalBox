@@ -509,7 +509,7 @@ fun StudyExplainSheet(
                     color = cardBg
                 ) {
                     Text(
-                        text = "glm-4-flash",
+                        text = "Signal 思考模型",
                         style = MaterialTheme.typography.labelSmall,
                         color = answerAccent,
                         fontWeight = FontWeight.Medium,
@@ -701,7 +701,7 @@ fun StudyExplainSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = explanationMeta.orEmpty(),
+                        text = explanationMeta.orEmpty().ifBlank { "Signal 思考模型" },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

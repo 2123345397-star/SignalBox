@@ -58,11 +58,12 @@ class ProxyConfig:
     glm_api_key: str = ""
     glm_api_url: str = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
     glm_model: str = "glm-4-flash"
+    display_model_name: str = "Signal 思考模型"
     access_token: str = ""
     require_access_token: bool = True
-    daily_global_limit: int = 300
+    daily_global_limit: int = 500
     per_ip_minute_limit: int = 10
-    per_ip_daily_limit: int = 60
+    per_ip_daily_limit: int = 100
     max_body_bytes: int = 8192
     max_question_chars: int = 2500
     upstream_timeout_sec: int = 30
@@ -78,11 +79,12 @@ class ProxyConfig:
                 "GLM_API_URL", "https://open.bigmodel.cn/api/paas/v4/chat/completions"
             ).strip(),
             glm_model=os.getenv("GLM_MODEL", "glm-4-flash").strip() or "glm-4-flash",
+            display_model_name=os.getenv("DISPLAY_MODEL_NAME", "Signal 思考模型").strip() or "Signal 思考模型",
             access_token=os.getenv("SIGNALBOX_ACCESS_TOKEN", "").strip(),
             require_access_token=os.getenv("REQUIRE_ACCESS_TOKEN", "1").strip() not in ("0", "false", "False"),
-            daily_global_limit=int(os.getenv("DAILY_GLOBAL_LIMIT", "300")),
+            daily_global_limit=int(os.getenv("DAILY_GLOBAL_LIMIT", "500")),
             per_ip_minute_limit=int(os.getenv("PER_IP_MINUTE_LIMIT", "10")),
-            per_ip_daily_limit=int(os.getenv("PER_IP_DAILY_LIMIT", "60")),
+            per_ip_daily_limit=int(os.getenv("PER_IP_DAILY_LIMIT", "100")),
             max_body_bytes=int(os.getenv("MAX_BODY_BYTES", "8192")),
             max_question_chars=int(os.getenv("MAX_QUESTION_CHARS", "2500")),
             upstream_timeout_sec=int(os.getenv("UPSTREAM_TIMEOUT_SEC", "30")),
@@ -237,7 +239,7 @@ def make_handler(
                     200,
                     {
                         "ok": True,
-                        "model": config.glm_model,
+                        "model": config.display_model_name,
                         "configured": bool(
                             config.glm_api_key and (not config.require_access_token or config.access_token)
                         ),
@@ -296,9 +298,9 @@ def make_handler(
                 self._send_json(403, {"error": "检测到疑似考试页面内容，学习助手已拒绝解析"})
                 return
 
-            allowed, limit_msg, remaining = limiter.check_and_consume(self._client_ip())
+            allowed, limit_msg, _remaining = limiter.check_and_consume(self._client_ip())
             if not allowed:
-                self._send_json(429, {"error": limit_msg, "remainingToday": remaining})
+                self._send_json(429, {"error": limit_msg})
                 return
 
             try:
@@ -314,8 +316,7 @@ def make_handler(
                 200,
                 {
                     "explanation": explanation,
-                    "model": config.glm_model,
-                    "remainingToday": remaining,
+                    "model": config.display_model_name,
                 },
             )
 

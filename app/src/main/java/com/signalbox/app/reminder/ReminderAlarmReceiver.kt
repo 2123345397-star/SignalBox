@@ -11,6 +11,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.signalbox.app.MainActivity
 import com.signalbox.app.SignalBoxApp
+import com.signalbox.app.data.local.ReminderDeliveryMode
 import com.signalbox.app.service.NotificationAlertHelper
 import com.signalbox.app.ui.reminder.StrongReminderActivity
 import com.signalbox.domain.model.ReminderIntensity
@@ -106,10 +107,35 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                 }
 
             ReminderScheduler.ensureReminderChannels(appContext)
+            val reminderPrefs = app.reminderPreferencesStore.settingsState.value
             if (NotificationAlertHelper.canPostNotifications(appContext)) {
                 when (intensity) {
-                    ReminderIntensity.GENTLE -> postGentleNotification(appContext, item, reasonLabel)
-                    ReminderIntensity.STRONG_ALARM -> postStrongAlarmNotification(appContext, item, reasonLabel)
+                    ReminderIntensity.GENTLE -> {
+                        if (reminderPrefs.vibrateEnabled) {
+                            ReminderScheduler.vibrateOnce(appContext, 150L)
+                        }
+                        postGentleNotification(
+                            context = appContext,
+                            item = item,
+                            reasonLabel = reasonLabel,
+                            usePopupChannel = !reminderPrefs.gentleSoundEnabled
+                        )
+                    }
+                    ReminderIntensity.STRONG_ALARM -> {
+                        if (reminderPrefs.deliveryMode == ReminderDeliveryMode.POPUP_ONLY) {
+                            if (reminderPrefs.vibrateEnabled) {
+                                ReminderScheduler.vibrateOnce(appContext, 220L)
+                            }
+                            postStrongPopupNotification(appContext, item, reasonLabel)
+                        } else {
+                            if (reminderPrefs.vibrateEnabled &&
+                                reminderPrefs.deliveryMode == ReminderDeliveryMode.RING_AND_POPUP
+                            ) {
+                                ReminderScheduler.vibrateOnce(appContext, 180L)
+                            }
+                            postStrongAlarmNotification(appContext, item, reasonLabel)
+                        }
+                    }
                 }
             }
         }
@@ -120,7 +146,8 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
     private fun postGentleNotification(
         context: Context,
         item: SignalItem,
-        reasonLabel: String
+        reasonLabel: String,
+        usePopupChannel: Boolean = false
     ) {
         val notifyId = ReminderScheduler.notificationIdFor(item.id, ReminderIntensity.GENTLE)
         val openAppIntent = Intent(context, MainActivity::class.java).apply {
@@ -153,7 +180,12 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             }
         }
 
-        val notification = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_GENTLE_REMINDERS)
+        val channelId = if (usePopupChannel) {
+            ReminderScheduler.CHANNEL_STRONG_POPUP
+        } else {
+            ReminderScheduler.CHANNEL_GENTLE_REMINDERS
+        }
+        val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("待办提醒 · $subjectPrefix：${item.title}")
             .setContentText(shortText)
@@ -165,6 +197,42 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             .addAction(0, "标记已完成", completePendingIntent)
             .build()
 
+        runCatching { NotificationManagerCompat.from(context).notify(notifyId, notification) }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun postStrongPopupNotification(
+        context: Context,
+        item: SignalItem,
+        reasonLabel: String
+    ) {
+        val notifyId = ReminderScheduler.notificationIdFor(item.id, ReminderIntensity.STRONG_ALARM)
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            context,
+            notifyId,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val completePendingIntent = buildCompleteActionPendingIntent(context, item.id, notifyId)
+        val deadlinePart = item.deadline?.format(deadlineFormatter)
+            ?: item.deadlineText?.takeIf { it.isNotBlank() }
+            ?: "请尽快确认"
+        val notification = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_STRONG_POPUP)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("DDL 紧急提醒 · ${item.title}")
+            .setContentText("$reasonLabel · 截止 $deadlinePart")
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setContentIntent(contentPendingIntent)
+            .addAction(0, "已提交完成", completePendingIntent)
+            .build()
         runCatching { NotificationManagerCompat.from(context).notify(notifyId, notification) }
     }
 

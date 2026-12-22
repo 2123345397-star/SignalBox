@@ -28,4 +28,10 @@ interface SignalDao {
 
     @Query("DELETE FROM signals WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM signals WHERE id LIKE 'demo-%'")
+    suspend fun deleteDemoSignals(): Int
+
+    @Query("SELECT id FROM signals WHERE id LIKE 'demo-%'")
+    suspend fun getDemoSignalIds(): List<String>
 }

@@ -72,7 +72,7 @@ class StudyProxyTest(unittest.TestCase):
         parsed = json.loads(body)
         self.assertTrue(parsed["ok"])
         self.assertTrue(parsed["configured"])
-        self.assertEqual(parsed["model"], "glm-4-flash")
+        self.assertEqual(parsed["model"], "Signal 思考模型")
 
     def test_rejects_unauthorized_and_exam_markers(self) -> None:
         status, _ = self._post({"question": "二叉树第k层最多几个结点？"}, token="wrong")
@@ -84,7 +84,8 @@ class StudyProxyTest(unittest.TestCase):
     def test_allows_study_question_and_enforces_minute_rate_limit(self) -> None:
         status, res = self._post({"question": "二叉树第k层最多有多少个结点？", "model": "evil-override"})
         self.assertEqual(status, 200)
-        self.assertEqual(res["model"], "glm-4-flash")
+        self.assertEqual(res["model"], "Signal 思考模型")
+        self.assertNotIn("remainingToday", res)
         self.assertEqual(self.called_questions[0][0], "glm-4-flash")
         self.assertIn("【知识点】", res["explanation"])
 

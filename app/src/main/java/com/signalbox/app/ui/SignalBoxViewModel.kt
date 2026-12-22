@@ -254,7 +254,18 @@ class SignalBoxViewModel(
 
     init {
         viewModelScope.launch {
-            repository.ensureDemoDataSeeded()
+            if (xuexitongCookieStore.sessionState.value.isConnected) {
+                repository.clearDemoSignals()
+            } else {
+                repository.ensureDemoDataSeeded()
+            }
+        }
+    }
+
+    fun clearDemoSignals() {
+        viewModelScope.launch {
+            val count = repository.clearDemoSignals()
+            showFeedback(if (count > 0) "已清除 $count 条演示待办" else "当前没有演示待办")
         }
     }
 
@@ -895,6 +906,7 @@ class SignalBoxViewModel(
                             finishSyncIfActive(requestId)
                             return@launch
                         }
+                        repository.clearDemoSignals()
                         val summary = if (result.items.isNotEmpty()) {
                             repository.importSignals(result.items)
                         } else {

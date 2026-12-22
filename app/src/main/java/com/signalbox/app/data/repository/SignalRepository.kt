@@ -336,6 +336,29 @@ class SignalRepository(
         return updated
     }
 
+    suspend fun clearDemoSignals(): Int {
+        val deletedCount = writeMutex.withLock {
+            database.withTransaction {
+                val demoIds = signalDao.getDemoSignalIds()
+                if (demoIds.isEmpty()) {
+                    markDemoSeeded()
+                    0
+                } else {
+                    for (id in demoIds) {
+                        pendingMergeDao.deleteByAnySignalId(id)
+                    }
+                    val count = signalDao.deleteDemoSignals()
+                    markDemoSeeded()
+                    count
+                }
+            }
+        }
+        if (deletedCount > 0) {
+            notifySignalsChanged()
+        }
+        return deletedCount
+    }
+
     suspend fun deleteSignal(signalId: String) {
         writeMutex.withLock {
             database.withTransaction {
