@@ -92,6 +92,8 @@ class StudyAssistantClient(
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: java.net.SocketTimeoutException) {
+            Result.failure(IllegalStateException("分析超时，请先划选单题或减少当前页题目后再试"))
         } catch (e: Exception) {
             Result.failure(
                 IllegalStateException(
@@ -102,7 +104,7 @@ class StudyAssistantClient(
     }
 
     companion object {
-        private const val CONNECT_TIMEOUT_MS = 8_000
-        private const val READ_TIMEOUT_MS = 35_000
+        private const val CONNECT_TIMEOUT_MS = 10_000
+        private const val READ_TIMEOUT_MS = 90_000
     }
 }

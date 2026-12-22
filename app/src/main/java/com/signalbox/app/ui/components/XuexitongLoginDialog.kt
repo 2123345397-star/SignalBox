@@ -6,7 +6,9 @@ import android.graphics.Bitmap
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -59,12 +61,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.signalbox.app.SignalBoxApp
-import com.signalbox.app.data.local.FloatingBallMode
 import com.signalbox.app.data.local.StudyAssistantSettings
 import com.signalbox.app.data.study.StudyAssistantClient
 import com.signalbox.app.data.xuexitong.XuexitongCookieStore
 import com.signalbox.app.data.xuexitong.XuexitongSyncClient
 import com.signalbox.domain.parser.XuexitongCourse
+import com.signalbox.domain.parser.XuexitongRawAssignment
 import com.signalbox.domain.service.StudyPageGuard
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -79,14 +81,32 @@ private const val XUEXITONG_WEB_HOME_URL = "https://mooc2-ans.chaoxing.com/mooc2
 private const val XUEXITONG_MOBILE_UA =
     "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
-private const val JS_ENSURE_MOBILE_VIEWPORT = """
+private enum class BrowseStep {
+    COURSES,
+    ASSIGNMENTS,
+    WEBVIEW
+}
+
+// Pure layout adaptation CSS: makes desktop Chaoxing pages fit phone screen cleanly without altering text/questions.
+private const val JS_ADAPT_MOBILE_LAYOUT = """
 (function() {
   try {
-    if (!document.querySelector('meta[name="viewport"]')) {
-      var m = document.createElement('meta');
-      m.name = 'viewport';
-      m.content = 'width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=yes';
-      (document.head || document.documentElement).appendChild(m);
+    var head = document.head || document.documentElement;
+    var vp = document.querySelector('meta[name="viewport"]');
+    if (!vp) {
+      vp = document.createElement('meta');
+      vp.name = 'viewport';
+      head.appendChild(vp);
+    }
+    vp.content = 'width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=yes';
+    if (!document.getElementById('sb-mobile-fit')) {
+      var st = document.createElement('style');
+      st.id = 'sb-mobile-fit';
+      st.textContent = 'html,body{max-width:100%!important;overflow-x:hidden!important;-webkit-text-size-adjust:100%!important;}' +
+        'img{max-width:100%!important;height:auto!important;}' +
+        'table{max-width:100%!important;display:block!important;overflow-x:auto!important;}' +
+        '.main,.wrapper,.content,.boxscroll,.center,.subNav,.fanyaChapter,.workList,.questionLi,.TiMu,.mark_table{max-width:100%!important;min-width:0!important;box-sizing:border-box!important;}';
+      head.appendChild(st);
     }
   } catch (e) {}
 })();
@@ -116,7 +136,7 @@ private const val JS_PAGE_GUARD_PROBE = """
 })();
 """
 
-// Read-only extractor: prefers user selection; else gathers all visible question blocks or page text (single current page).
+// Viewport-first read-only extractor: user selection > up to 6 visible question blocks near viewport > clipped page text (<=3500 chars to avoid timeout).
 private const val JS_EXTRACT_PAGE_QUESTIONS = """
 (function() {
   function readSelection(win) {
@@ -126,63 +146,68 @@ private const val JS_EXTRACT_PAGE_QUESTIONS = """
     } catch (e) {}
     return '';
   }
-  function collectQuestions(doc, out, seen) {
+  function collectViewportQuestions(doc, win, out, seen) {
     if (!doc) return;
+    var vh = (win && win.innerHeight) ? win.innerHeight : 900;
     var selectors = ['.questionLi', '.TiMu', '.mark_item', '[data-questionid]', '.singleQuesId', '.Zy_TItle'];
     for (var s = 0; s < selectors.length; s++) {
       var nodes = doc.querySelectorAll(selectors[s]);
       if (nodes.length === 0) continue;
+      // Pass 1: blocks currently intersecting or just below viewport
       for (var i = 0; i < nodes.length; i++) {
+        var r = nodes[i].getBoundingClientRect ? nodes[i].getBoundingClientRect() : null;
+        if (!r || r.bottom < -120 || r.top > vh * 1.8) continue;
         var txt = (nodes[i].innerText || '').trim();
         if (txt.length >= 6 && !seen[txt]) {
           seen[txt] = true;
-          out.push(txt);
+          out.push(txt.slice(0, 900));
         }
-        if (out.length >= 15) return;
+        if (out.length >= 6) return;
+      }
+      // Pass 2: fallback to first few blocks if none intersected
+      if (out.length === 0) {
+        for (var k = 0; k < nodes.length; k++) {
+          var t2 = (nodes[k].innerText || '').trim();
+          if (t2.length >= 6 && !seen[t2]) {
+            seen[t2] = true;
+            out.push(t2.slice(0, 900));
+          }
+          if (out.length >= 6) return;
+        }
       }
       if (out.length > 0) return;
     }
   }
   var sel = readSelection(window);
   if (!sel) {
-    var frames0 = document.querySelectorAll('iframe');
-    for (var f = 0; f < frames0.length; f++) {
+    var f0 = document.querySelectorAll('iframe');
+    for (var i = 0; i < f0.length; i++) {
       try {
-        var fw = frames0[f].contentWindow;
-        sel = readSelection(fw);
+        sel = readSelection(f0[i].contentWindow);
         if (sel) break;
       } catch (e) {}
     }
   }
-  if (sel) return sel.slice(0, 6000);
+  if (sel) return sel.slice(0, 3500);
 
   var blocks = [];
   var seen = {};
-  collectQuestions(document, blocks, seen);
+  collectViewportQuestions(document, window, blocks, seen);
   var frames = document.querySelectorAll('iframe');
-  for (var i = 0; i < frames.length; i++) {
-    try {
-      collectQuestions(frames[i].contentDocument, blocks, seen);
-    } catch (e) {}
-  }
-  if (blocks.length > 0) {
-    return blocks.join('\n\n---\n\n').slice(0, 6000);
-  }
-  var allText = [];
-  try {
-    if (document.body && document.body.innerText) {
-      allText.push(document.body.innerText.trim());
-    }
-  } catch (e) {}
   for (var j = 0; j < frames.length; j++) {
     try {
-      var fd = frames[j].contentDocument;
-      if (fd && fd.body && fd.body.innerText) {
-        allText.push(fd.body.innerText.trim());
-      }
+      collectViewportQuestions(frames[j].contentDocument, frames[j].contentWindow, blocks, seen);
     } catch (e) {}
+    if (blocks.length >= 6) break;
   }
-  return allText.join('\n\n').slice(0, 6000);
+  if (blocks.length > 0) {
+    return blocks.join('\n\n---\n\n').slice(0, 3500);
+  }
+  var raw = '';
+  try {
+    if (document.body && document.body.innerText) raw = document.body.innerText.trim();
+  } catch (e) {}
+  return raw.slice(0, 3200);
 })();
 """
 
@@ -214,16 +239,24 @@ fun XuexitongLoginDialog(
     val isDisposed = remember { AtomicBoolean(false) }
     val scope = rememberCoroutineScope()
 
-    var showNativeCoursesHome by remember(browseMode) { mutableStateOf(browseMode) }
+    var browseStep by remember(browseMode) {
+        mutableStateOf(if (browseMode) BrowseStep.COURSES else BrowseStep.WEBVIEW)
+    }
     var coursesList by remember { mutableStateOf<List<XuexitongCourse>>(emptyList()) }
     var isLoadingCourses by remember { mutableStateOf(false) }
     var coursesError by remember { mutableStateOf<String?>(null) }
     var courseSearchQuery by remember { mutableStateOf("") }
 
+    var selectedCourse by remember { mutableStateOf<XuexitongCourse?>(null) }
+    var assignmentsList by remember { mutableStateOf<List<XuexitongRawAssignment>>(emptyList()) }
+    var isLoadingAssignments by remember { mutableStateOf(false) }
+    var assignmentsError by remember { mutableStateOf<String?>(null) }
+
     var pendingWebUrl by remember(browseMode) {
         mutableStateOf(if (browseMode) XUEXITONG_WEB_HOME_URL else XUEXITONG_LOGIN_URL)
     }
     var isLoading by remember { mutableStateOf(true) }
+    var webErrorMessage by remember { mutableStateOf<String?>(null) }
     var currentUrl by remember(browseMode) {
         mutableStateOf(if (browseMode) XUEXITONG_WEB_HOME_URL else XUEXITONG_LOGIN_URL)
     }
@@ -261,6 +294,22 @@ fun XuexitongLoginDialog(
         }
     }
 
+    fun syncStoredCookiesIntoWebView() {
+        val stored = app.xuexitongCookieStore.getCookie().orEmpty()
+        if (stored.isBlank()) return
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            val pairs = stored.split(';').map { it.trim() }.filter { '=' in it }
+            for (domainUrl in XuexitongCookieStore.CHAOXING_COOKIE_URLS) {
+                for (pair in pairs) {
+                    cm.setCookie(domainUrl, "$pair; Domain=.chaoxing.com; Path=/; Secure")
+                }
+            }
+            cm.flush()
+        }
+    }
+
     fun loadNativeCourses() {
         val cookie = app.xuexitongCookieStore.getCookie().orEmpty()
         if (!XuexitongCookieStore.hasAuthCookies(cookie)) {
@@ -275,10 +324,32 @@ fun XuexitongLoginDialog(
             result.onSuccess { list ->
                 coursesList = list
                 if (list.isEmpty()) {
-                    coursesError = "暂未拉取到课程，可点击下方「打开网页版」浏览"
+                    coursesError = "暂未拉取到课程，可点击下方「打开原网页版」"
                 }
             }.onFailure { err ->
                 coursesError = err.localizedMessage ?: "加载课程失败，请重试"
+            }
+        }
+    }
+
+    fun loadNativeAssignments(course: XuexitongCourse) {
+        selectedCourse = course
+        browseStep = BrowseStep.ASSIGNMENTS
+        assignmentsList = emptyList()
+        assignmentsError = null
+        val cookie = app.xuexitongCookieStore.getCookie().orEmpty()
+        if (!XuexitongCookieStore.hasAuthCookies(cookie)) {
+            assignmentsError = "登录态已过期，请重新登录学习通"
+            return
+        }
+        isLoadingAssignments = true
+        scope.launch {
+            val result = app.xuexitongSyncClient.loadCourseAssignments(course, cookie)
+            isLoadingAssignments = false
+            result.onSuccess { list ->
+                assignmentsList = list
+            }.onFailure { err ->
+                assignmentsError = err.localizedMessage ?: "拉取作业失败，可点上方「打开课程网页」"
             }
         }
     }
@@ -287,6 +358,24 @@ fun XuexitongLoginDialog(
         if (browseMode) {
             loadNativeCourses()
         }
+    }
+
+    fun openUrlInWebView(rawUrl: String) {
+        val target = if (rawUrl.startsWith("http://", ignoreCase = true) &&
+            rawUrl.contains("chaoxing.com", ignoreCase = true)
+        ) {
+            "https://" + rawUrl.substring(7)
+        } else {
+            rawUrl
+        }
+        syncStoredCookiesIntoWebView()
+        statusNotice = null
+        webErrorMessage = null
+        isLoading = true
+        pendingWebUrl = target
+        currentUrl = target
+        browseStep = BrowseStep.WEBVIEW
+        webViewRef?.loadUrl(target)
     }
 
     fun applyPageGuard(url: String?, title: String?, snippet: String?) {
@@ -327,7 +416,7 @@ fun XuexitongLoginDialog(
             onOpenStudySettings()
             return
         }
-        val cleaned = StudyPageGuard.sanitizeQuestionText(rawQuestion)
+        val cleaned = StudyPageGuard.sanitizeQuestionText(rawQuestion, maxChars = 3500)
         if (!StudyPageGuard.isStudyAssistantAllowed(currentUrl, currentTitle, currentSnippet) ||
             StudyPageGuard.isExamPage(currentUrl, currentTitle, cleaned)
         ) {
@@ -343,7 +432,7 @@ fun XuexitongLoginDialog(
         explainError = null
         explanationText = null
         explanationMeta = null
-        val savedTitle = currentTitle.ifBlank { "学习通练习" }
+        val savedTitle = currentTitle.ifBlank { selectedCourse?.courseName ?: "学习通练习" }
         scope.launch {
             val result = client.explainQuestion(questionText = cleaned)
             if (isDisposed.get() || reqId != explainRequestId) return@launch
@@ -358,7 +447,7 @@ fun XuexitongLoginDialog(
                 )
                 showHint("AI 分析完成，已存历史")
             }.onFailure { err ->
-                explainError = err.localizedMessage ?: "网络较慢，请稍后重试"
+                explainError = err.localizedMessage ?: "分析超时，请先划选单题再试"
             }
         }
     }
@@ -378,7 +467,7 @@ fun XuexitongLoginDialog(
         explanationMeta = null
         webView.evaluateJavascript(JS_EXTRACT_PAGE_QUESTIONS) { raw ->
             if (isDisposed.get()) return@evaluateJavascript
-            val cleaned = StudyPageGuard.sanitizeQuestionText(decodeJsString(raw))
+            val cleaned = StudyPageGuard.sanitizeQuestionText(decodeJsString(raw), maxChars = 3500)
             if (StudyPageGuard.isExamPage(currentUrl, currentTitle, cleaned)) {
                 currentSnippet = cleaned
                 applyPageGuard(currentUrl, currentTitle, cleaned)
@@ -388,7 +477,7 @@ fun XuexitongLoginDialog(
             showStudySheet = true
             if (autoExplain) {
                 if (cleaned.length >= 4) {
-                    showHint("已识别当前页内容，正在解析…")
+                    showHint("已读取当前屏题目，正在解析…")
                     requestExplain(cleaned)
                 } else {
                     explainError = "未识别到当前页文字，请划选或点「粘贴题目」"
@@ -417,7 +506,7 @@ fun XuexitongLoginDialog(
         explanationText = null
         explanationMeta = null
         if (clip.isNotBlank()) {
-            val cleaned = StudyPageGuard.sanitizeQuestionText(clip)
+            val cleaned = StudyPageGuard.sanitizeQuestionText(clip, maxChars = 3500)
             if (StudyPageGuard.isExamPage(currentUrl, currentTitle, cleaned)) {
                 showHint("检测到考试内容，已拒绝填入")
                 return
@@ -455,16 +544,8 @@ fun XuexitongLoginDialog(
         return true
     }
 
-    fun openUrlInWebView(url: String) {
-        statusNotice = null
-        pendingWebUrl = url
-        currentUrl = url
-        showNativeCoursesHome = false
-        webViewRef?.loadUrl(url)
-    }
-
     val showFloatingWidget = browseMode &&
-        !showNativeCoursesHome &&
+        browseStep == BrowseStep.WEBVIEW &&
         studyAssistantSettings.enabled &&
         !isExamPageBlocked &&
         StudyPageGuard.isStudyAssistantAllowed(currentUrl, currentTitle, currentSnippet)
@@ -489,10 +570,14 @@ fun XuexitongLoginDialog(
                     TopAppBar(
                         title = {
                             Text(
-                                text = when {
-                                    showNativeCoursesHome -> "我的课程"
-                                    browseMode -> currentTitle.takeIf { it.isNotBlank() }?.take(12) ?: "学习通作业"
-                                    else -> "登录超星学习通"
+                                text = when (browseStep) {
+                                    BrowseStep.COURSES -> "我的课程"
+                                    BrowseStep.ASSIGNMENTS -> selectedCourse?.courseName?.take(12) ?: "课程作业"
+                                    BrowseStep.WEBVIEW -> if (browseMode) {
+                                        currentTitle.takeIf { it.isNotBlank() }?.take(12) ?: "学习通页面"
+                                    } else {
+                                        "登录超星学习通"
+                                    }
                                 },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -501,21 +586,22 @@ fun XuexitongLoginDialog(
                         },
                         navigationIcon = {
                             Row {
-                                TextButton(onClick = onDismiss) {
-                                    Text("关闭")
-                                }
-                                if (browseMode && !showNativeCoursesHome) {
+                                TextButton(onClick = onDismiss) { Text("关闭") }
+                                if (browseMode && browseStep == BrowseStep.ASSIGNMENTS) {
+                                    TextButton(onClick = { browseStep = BrowseStep.COURSES }) { Text("课程") }
+                                } else if (browseMode && browseStep == BrowseStep.WEBVIEW) {
                                     TextButton(
                                         onClick = {
                                             if (canGoBack) {
                                                 webViewRef?.goBack()
+                                            } else if (selectedCourse != null) {
+                                                browseStep = BrowseStep.ASSIGNMENTS
                                             } else {
-                                                showNativeCoursesHome = true
-                                                statusNotice = null
+                                                browseStep = BrowseStep.COURSES
                                             }
                                         }
                                     ) {
-                                        Text(if (canGoBack) "返回" else "课程")
+                                        Text(if (canGoBack) "返回" else "列表")
                                     }
                                 }
                             }
@@ -528,15 +614,13 @@ fun XuexitongLoginDialog(
                                         showStudySheet = true
                                     }
                                 ) { Text("历史") }
-                                TextButton(onClick = onOpenStudySettings) {
-                                    Text("设置")
-                                }
+                                TextButton(onClick = onOpenStudySettings) { Text("设置") }
                             }
                             FilledTonalButton(
                                 onClick = {
                                     val ok = tryCompleteLogin(currentUrl, allowOnLoginPage = true)
                                     if (!ok) {
-                                        statusNotice = "尚未检测到有效登录态，请在下方完成登录后再点击"
+                                        statusNotice = "尚未检测到有效登录态，请先登录后再同步"
                                     }
                                 },
                                 modifier = Modifier.padding(end = 8.dp)
@@ -552,169 +636,232 @@ fun XuexitongLoginDialog(
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
-                    if (showNativeCoursesHome) {
-                        NativeMobileCourseList(
-                            courses = coursesList,
-                            isLoading = isLoadingCourses,
-                            errorMessage = coursesError,
-                            searchQuery = courseSearchQuery,
-                            onSearchQueryChange = { courseSearchQuery = it },
-                            onRetry = ::loadNativeCourses,
-                            onOpenCourse = { course ->
-                                openUrlInWebView(app.xuexitongSyncClient.buildCourseWorkListUrl(course))
-                            },
-                            onOpenWebPortal = { openUrlInWebView(XUEXITONG_WEB_HOME_URL) }
-                        )
-                    } else {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = if (browseMode) {
-                                        "点小信箱识别当前页 · 长按打开历史与设置 · 考试页自动隐藏"
-                                    } else {
-                                        "纯本地登录：仅在设备内加密保存学习通 Cookie"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (browseMode) {
-                                    TextButton(onClick = { showNativeCoursesHome = true }) {
-                                        Text("切回课程", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                }
-                            }
+                    when (browseStep) {
+                        BrowseStep.COURSES -> {
+                            NativeMobileCourseList(
+                                courses = coursesList,
+                                isLoading = isLoadingCourses,
+                                errorMessage = coursesError,
+                                searchQuery = courseSearchQuery,
+                                onSearchQueryChange = { courseSearchQuery = it },
+                                onRetry = ::loadNativeCourses,
+                                onOpenCourse = ::loadNativeAssignments,
+                                onOpenWebPortal = { openUrlInWebView(XUEXITONG_WEB_HOME_URL) }
+                            )
                         }
 
-                        statusNotice?.let { notice ->
-                            Surface(
-                                color = MaterialTheme.colorScheme.tertiaryContainer,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = notice,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-
-                        if (isLoading) {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        }
-
-                        BoxWithConstraints(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                        ) {
-                            val density = LocalDensity.current
-                            val maxWidthPx = with(density) { maxWidth.toPx() }
-                            val maxHeightPx = with(density) { maxHeight.toPx() }
-
-                            AndroidView(
-                                modifier = Modifier.fillMaxSize(),
-                                factory = { ctx ->
-                                    val instanceDisposed = AtomicBoolean(false)
-                                    isDisposed.set(false)
-                                    createSecureChaoxingWebView(
-                                        context = ctx,
-                                        isDisposed = instanceDisposed,
-                                        onPageStarted = { view, url ->
-                                            if (instanceDisposed.get()) return@createSecureChaoxingWebView
-                                            isLoading = true
-                                            if (!url.isNullOrBlank()) currentUrl = url
-                                            currentSnippet = ""
-                                            canGoBack = view?.canGoBack() == true
-                                            applyPageGuard(url ?: currentUrl, view?.title, null)
-                                        },
-                                        onPageFinished = { view, url ->
-                                            if (instanceDisposed.get()) return@createSecureChaoxingWebView
-                                            isLoading = false
-                                            if (!url.isNullOrBlank()) currentUrl = url
-                                            canGoBack = view?.canGoBack() == true
-                                            view?.evaluateJavascript(JS_ENSURE_MOBILE_VIEWPORT, null)
-                                            probePageGuard(view, url)
-                                            if (!browseMode) {
-                                                tryCompleteLogin(url, allowOnLoginPage = false)
-                                            }
-                                        },
-                                        onTitleReceived = { view, title ->
-                                            if (instanceDisposed.get()) return@createSecureChaoxingWebView
-                                            currentTitle = title.orEmpty()
-                                            applyPageGuard(view?.url ?: currentUrl, title, currentSnippet)
-                                        },
-                                        onBlockedNavigation = {
-                                            if (instanceDisposed.get()) return@createSecureChaoxingWebView
-                                            statusNotice = "已拦截非超星 HTTPS 页面跳转，保障账号安全"
-                                        }
-                                    ).also { webView ->
-                                        webView.tag = instanceDisposed
-                                        webViewRef = webView
-                                        if (clearExistingCookies) {
-                                            val cm = CookieManager.getInstance()
-                                            cm.removeAllCookies {
-                                                cm.flush()
-                                                if (!instanceDisposed.get()) {
-                                                    webView.loadUrl(pendingWebUrl)
-                                                }
-                                            }
-                                        } else {
-                                            webView.loadUrl(pendingWebUrl)
-                                        }
+                        BrowseStep.ASSIGNMENTS -> {
+                            val course = selectedCourse
+                            NativeMobileAssignmentsList(
+                                course = course,
+                                assignments = assignmentsList,
+                                isLoading = isLoadingAssignments,
+                                errorMessage = assignmentsError,
+                                onRetry = { course?.let(::loadNativeAssignments) },
+                                onOpenAssignment = { work ->
+                                    val target = work.workUrl?.takeIf { it.isNotBlank() }
+                                        ?: course?.let { app.xuexitongSyncClient.buildCourseWorkListUrl(it) }
+                                    if (!target.isNullOrBlank()) {
+                                        openUrlInWebView(target)
                                     }
                                 },
-                                onRelease = { webView ->
-                                    (webView.tag as? AtomicBoolean)?.set(true)
-                                    if (webViewRef === webView) {
-                                        webViewRef = null
+                                onOpenCourseWeb = {
+                                    course?.let {
+                                        openUrlInWebView(app.xuexitongSyncClient.buildCourseWorkListUrl(it))
                                     }
-                                    runCatching {
-                                        (webView.parent as? ViewGroup)?.removeView(webView)
-                                        webView.stopLoading()
-                                        webView.loadUrl("about:blank")
-                                        webView.webViewClient = WebViewClient()
-                                        webView.webChromeClient = null
-                                        webView.removeAllViews()
-                                        webView.destroy()
+                                },
+                                onOpenClassicWeb = {
+                                    course?.let {
+                                        openUrlInWebView(app.xuexitongSyncClient.buildClassicWorkListUrl(it))
                                     }
                                 }
                             )
+                        }
 
-                            if (showFloatingWidget) {
-                                StudyMailboxFloatingWidget(
-                                    settings = studyAssistantSettings,
-                                    mode = floatingMode,
-                                    maxWidthPx = maxWidthPx,
-                                    maxHeightPx = maxHeightPx,
-                                    onModeChange = { floatingMode = it },
-                                    onOpenExtractSheet = { extractPageAndExplain(autoExplain = true) },
-                                    onOpenPasteSheet = { openPasteSheet() },
-                                    onOpenHistorySheet = {
-                                        openSheetOnHistory = true
-                                        showStudySheet = true
-                                    },
-                                    onOpenSettings = onOpenStudySettings,
-                                    onFeedback = ::showHint
-                                )
+                        BrowseStep.WEBVIEW -> {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (browseMode) {
+                                            "已启用手机排版适配 · 点小信箱识别当前屏题目"
+                                        } else {
+                                            "纯本地登录：仅在设备内加密保存学习通 Cookie"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (browseMode) {
+                                        TextButton(onClick = { webViewRef?.reload() }) {
+                                            Text("刷新", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
                             }
 
-                            FloatingHintBanner(
-                                message = floatingHint,
+                            statusNotice?.let { notice ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = notice,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+
+                            webErrorMessage?.let { errMsg ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = errMsg,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(onClick = {
+                                            webErrorMessage = null
+                                            webViewRef?.loadUrl(pendingWebUrl)
+                                        }) { Text("重试") }
+                                    }
+                                }
+                            }
+
+                            if (isLoading) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+
+                            BoxWithConstraints(
                                 modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .padding(top = 12.dp)
-                            )
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                            ) {
+                                val density = LocalDensity.current
+                                val maxWidthPx = with(density) { maxWidth.toPx() }
+                                val maxHeightPx = with(density) { maxHeight.toPx() }
+
+                                AndroidView(
+                                    modifier = Modifier.fillMaxSize(),
+                                    factory = { ctx ->
+                                        val instanceDisposed = AtomicBoolean(false)
+                                        isDisposed.set(false)
+                                        createSecureChaoxingWebView(
+                                            context = ctx,
+                                            isDisposed = instanceDisposed,
+                                            onPageStarted = { view, url ->
+                                                if (instanceDisposed.get()) return@createSecureChaoxingWebView
+                                                isLoading = true
+                                                webErrorMessage = null
+                                                if (!url.isNullOrBlank()) currentUrl = url
+                                                currentSnippet = ""
+                                                canGoBack = view?.canGoBack() == true
+                                                applyPageGuard(url ?: currentUrl, view?.title, null)
+                                            },
+                                            onPageFinished = { view, url ->
+                                                if (instanceDisposed.get()) return@createSecureChaoxingWebView
+                                                isLoading = false
+                                                if (!url.isNullOrBlank()) currentUrl = url
+                                                canGoBack = view?.canGoBack() == true
+                                                view?.evaluateJavascript(JS_ADAPT_MOBILE_LAYOUT, null)
+                                                probePageGuard(view, url)
+                                                if (!browseMode) {
+                                                    tryCompleteLogin(url, allowOnLoginPage = false)
+                                                }
+                                            },
+                                            onTitleReceived = { view, title ->
+                                                if (instanceDisposed.get()) return@createSecureChaoxingWebView
+                                                currentTitle = title.orEmpty()
+                                                applyPageGuard(view?.url ?: currentUrl, title, currentSnippet)
+                                            },
+                                            onPageError = { desc ->
+                                                if (instanceDisposed.get()) return@createSecureChaoxingWebView
+                                                isLoading = false
+                                                webErrorMessage = "页面加载异常：$desc"
+                                            },
+                                            onBlockedNavigation = {
+                                                if (instanceDisposed.get()) return@createSecureChaoxingWebView
+                                                statusNotice = "已拦截非超星页面跳转，保障账号安全"
+                                            }
+                                        ).also { webView ->
+                                            webView.tag = instanceDisposed
+                                            webViewRef = webView
+                                            if (clearExistingCookies) {
+                                                val cm = CookieManager.getInstance()
+                                                cm.removeAllCookies {
+                                                    cm.flush()
+                                                    if (!instanceDisposed.get()) {
+                                                        webView.loadUrl(pendingWebUrl)
+                                                    }
+                                                }
+                                            } else {
+                                                if (browseMode) syncStoredCookiesIntoWebView()
+                                                webView.loadUrl(pendingWebUrl)
+                                            }
+                                        }
+                                    },
+                                    onRelease = { webView ->
+                                        (webView.tag as? AtomicBoolean)?.set(true)
+                                        if (webViewRef === webView) {
+                                            webViewRef = null
+                                        }
+                                        runCatching {
+                                            (webView.parent as? ViewGroup)?.removeView(webView)
+                                            webView.stopLoading()
+                                            webView.loadUrl("about:blank")
+                                            webView.webViewClient = WebViewClient()
+                                            webView.webChromeClient = null
+                                            webView.removeAllViews()
+                                            webView.destroy()
+                                        }
+                                    }
+                                )
+
+                                if (showFloatingWidget) {
+                                    StudyMailboxFloatingWidget(
+                                        settings = studyAssistantSettings,
+                                        mode = floatingMode,
+                                        maxWidthPx = maxWidthPx,
+                                        maxHeightPx = maxHeightPx,
+                                        onModeChange = { floatingMode = it },
+                                        onOpenExtractSheet = { extractPageAndExplain(autoExplain = true) },
+                                        onOpenPasteSheet = { openPasteSheet() },
+                                        onOpenHistorySheet = {
+                                            openSheetOnHistory = true
+                                            showStudySheet = true
+                                        },
+                                        onOpenSettings = onOpenStudySettings,
+                                        onFeedback = ::showHint
+                                    )
+                                }
+
+                                FloatingHintBanner(
+                                    message = floatingHint,
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(top = 12.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -739,7 +886,7 @@ fun XuexitongLoginDialog(
             },
             onReExtract = { extractPageAndExplain(autoExplain = true) },
             onPasteFromClipboard = { clip ->
-                val cleaned = StudyPageGuard.sanitizeQuestionText(clip)
+                val cleaned = StudyPageGuard.sanitizeQuestionText(clip, maxChars = 3500)
                 if (StudyPageGuard.isExamPage(currentUrl, currentTitle, cleaned)) {
                     explainError = "检测到考试内容，已拒绝解析"
                     return@StudyExplainSheet
@@ -806,7 +953,7 @@ private fun NativeMobileCourseList(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             OutlinedTextField(
                 value = searchQuery,
@@ -822,13 +969,11 @@ private fun NativeMobileCourseList(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "手机端原生课程列表（${filtered.size} 门）",
+                    text = "我的学习通课程（${filtered.size} 门）",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                TextButton(onClick = onOpenWebPortal) {
-                    Text("打开原网页版")
-                }
+                TextButton(onClick = onOpenWebPortal) { Text("原网页版") }
             }
         }
 
@@ -839,11 +984,7 @@ private fun NativeMobileCourseList(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                repeat(3) { idx ->
-                    StaggeredSpringItem(index = idx) {
-                        SignalSkeletonCard()
-                    }
-                }
+                repeat(3) { idx -> StaggeredSpringItem(index = idx) { SignalSkeletonCard() } }
             }
         } else if (!errorMessage.isNullOrBlank() && courses.isEmpty()) {
             Column(
@@ -853,18 +994,10 @@ private fun NativeMobileCourseList(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = errorMessage,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Text(errorMessage, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(onClick = onRetry, shape = RoundedCornerShape(12.dp)) {
-                        Text("重试")
-                    }
-                    FilledTonalButton(onClick = onOpenWebPortal, shape = RoundedCornerShape(12.dp)) {
-                        Text("打开网页版")
-                    }
+                    OutlinedButton(onClick = onRetry, shape = RoundedCornerShape(12.dp)) { Text("重试") }
+                    FilledTonalButton(onClick = onOpenWebPortal, shape = RoundedCornerShape(12.dp)) { Text("原网页版") }
                 }
             }
         } else {
@@ -898,34 +1031,156 @@ private fun NativeMobileCourseList(
                                         .background(badgeColor),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = initial,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White
-                                    )
+                                    Text(initial, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
                                 }
                                 Column(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
-                                    Text(
-                                        text = course.courseName,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "点击查看课程作业与练习",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Text(course.courseName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text("点击查看课程作业列表", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Text("›", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NativeMobileAssignmentsList(
+    course: XuexitongCourse?,
+    assignments: List<XuexitongRawAssignment>,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onRetry: () -> Unit,
+    onOpenAssignment: (XuexitongRawAssignment) -> Unit,
+    onOpenCourseWeb: () -> Unit,
+    onOpenClassicWeb: () -> Unit
+) {
+    val isDark = isSystemInDarkTheme()
+    val pageBg = if (isDark) Color(0xFF0F131A) else Color(0xFFF2F4F8)
+    val cardBg = if (isDark) Color(0xFF1A202B) else Color.White
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(pageBg)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "共 ${assignments.size} 项作业",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onOpenCourseWeb) { Text("新版网页") }
+                TextButton(onClick = onOpenClassicWeb) { Text("旧版网页") }
+            }
+        }
+
+        if (isLoading) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                repeat(3) { idx -> StaggeredSpringItem(index = idx) { SignalSkeletonCard() } }
+            }
+        } else if (!errorMessage.isNullOrBlank() && assignments.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(errorMessage, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(onClick = onRetry, shape = RoundedCornerShape(12.dp)) { Text("重试") }
+                    FilledTonalButton(onClick = onOpenCourseWeb, shape = RoundedCornerShape(12.dp)) { Text("打开网页版") }
+                }
+            }
+        } else if (assignments.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("当前课程暂无作业", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("你也可以打开原网页版查看章节测验或讨论", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FilledTonalButton(onClick = onOpenCourseWeb, shape = RoundedCornerShape(12.dp)) { Text("打开课程网页") }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                itemsIndexed(assignments, key = { idx, w -> "${w.title}_${idx}" }) { idx, work ->
+                    val status = work.statusText.ifBlank { "查看详情" }
+                    val isPending = status.contains("未") || status.contains("待") || status.contains("重做")
+                    val statusBg = if (isPending) Color(0xFFFDE9ED) else Color(0xFFE3F7F2)
+                    val statusFg = if (isPending) Color(0xFFB4233C) else Color(0xFF0E7C66)
+                    StaggeredSpringItem(index = idx) {
+                        Surface(
+                            onClick = { onOpenAssignment(work) },
+                            shape = RoundedCornerShape(18.dp),
+                            color = cardBg,
+                            shadowElevation = 2.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(shape = RoundedCornerShape(8.dp), color = statusBg) {
+                                        Text(
+                                            text = status,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = statusFg,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                    work.deadlineText?.takeIf { it.isNotBlank() }?.let { dl ->
+                                        Text(
+                                            text = "截止：$dl",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                                 Text(
-                                    text = "›",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = work.title,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (work.workUrl.isNullOrBlank()) "点击打开课程作业页 ›" else "点击打开手机排版作业页 ›",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
                         }
@@ -951,6 +1206,7 @@ private fun createSecureChaoxingWebView(
     onPageStarted: (WebView?, String?) -> Unit,
     onPageFinished: (WebView?, String?) -> Unit,
     onTitleReceived: (WebView?, String?) -> Unit,
+    onPageError: (String) -> Unit,
     onBlockedNavigation: () -> Unit
 ): WebView {
     return WebView(context).apply {
@@ -974,7 +1230,6 @@ private fun createSecureChaoxingWebView(
         settings.allowContentAccess = false
         settings.javaScriptCanOpenWindowsAutomatically = false
         settings.setSupportMultipleWindows(false)
-        // 允许 HTTPS 页面加载超星历史 HTTP CDN 图片资源，顶层导航仍严格限定 HTTPS chaoxing.com
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
 
         val cookieManager = CookieManager.getInstance()
@@ -996,6 +1251,15 @@ private fun createSecureChaoxingWebView(
             ): Boolean {
                 if (isDisposed.get()) return true
                 val targetUrl = request?.url?.toString().orEmpty()
+                if (targetUrl.startsWith("http://", ignoreCase = true) &&
+                    targetUrl.contains("chaoxing.com", ignoreCase = true)
+                ) {
+                    val upgraded = "https://" + targetUrl.substring(7)
+                    if (XuexitongSyncClient.isAllowedChaoxingHttpsUrl(upgraded)) {
+                        view?.loadUrl(upgraded)
+                        return true
+                    }
+                }
                 if (!XuexitongSyncClient.isAllowedChaoxingHttpsUrl(targetUrl)) {
                     onBlockedNavigation()
                     return true
@@ -1013,6 +1277,29 @@ private fun createSecureChaoxingWebView(
                 if (isDisposed.get()) return
                 super.onPageFinished(view, url)
                 onPageFinished(view, url)
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                if (isDisposed.get() || request?.isForMainFrame != true) return
+                super.onReceivedError(view, request, error)
+                onPageError(error?.description?.toString().orEmpty().ifBlank { "网络异常" })
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                if (isDisposed.get() || request?.isForMainFrame != true) return
+                super.onReceivedHttpError(view, request, errorResponse)
+                val code = errorResponse?.statusCode ?: 0
+                if (code >= 400) {
+                    onPageError("HTTP $code")
+                }
             }
         }
     }

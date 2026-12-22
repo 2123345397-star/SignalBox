@@ -28,8 +28,8 @@ android {
         applicationId = "com.signalbox.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.1.7"
+        versionCode = 9
+        versionName = "0.1.8"
 
         buildConfigField("String", "UPDATE_BASE_URL", "\"http://47.114.104.30/signalbox/\"")
         buildConfigField("String", "UPDATE_ALLOWED_HOST", "\"47.114.104.30\"")
