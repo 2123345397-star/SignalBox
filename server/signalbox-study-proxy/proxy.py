@@ -144,17 +144,23 @@ class RateLimiter:
     def _today(self) -> str:
         return datetime.fromtimestamp(self._clock(), tz=CST).strftime("%Y-%m-%d")
 
-    def _roll_day_locked(self) -> None:
+    def _roll_day_locked(self, now: float) -> None:
         today = self._today()
         if today != self._current_day:
             self._current_day = today
             self._global_count = 0
             self._ip_daily.clear()
+            self._ip_minute.clear()
+        elif len(self._ip_minute) > 2048:
+            cutoff = now - 60.0
+            stale_ips = [ip for ip, dq in self._ip_minute.items() if not dq or dq[-1] <= cutoff]
+            for ip in stale_ips:
+                self._ip_minute.pop(ip, None)
 
     def check_and_consume(self, client_ip: str) -> Tuple[bool, str, int]:
         now = self._clock()
         with self._lock:
-            self._roll_day_locked()
+            self._roll_day_locked(now)
 
             if self._global_count >= self._daily_global_limit:
                 return False, "今日全站调用额度已用完，请明天再试", 0
@@ -208,7 +214,7 @@ def call_glm_upstream(config: ProxyConfig, question: str, mode: str = "detail") 
         },
     )
     with urllib.request.urlopen(req, timeout=config.upstream_timeout_sec) as resp:
-        raw = resp.read().decode("utf-8", errors="replace")
+        raw = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
     parsed = json.loads(raw)
     choices = parsed.get("choices") or []
     if not choices:
@@ -303,7 +309,7 @@ def call_glm_parse_todos(
         },
     )
     with urllib.request.urlopen(req, timeout=config.upstream_timeout_sec) as resp:
-        raw = resp.read().decode("utf-8", errors="replace")
+        raw = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
     parsed = json.loads(raw)
     choices = parsed.get("choices") or []
     if not choices:
@@ -320,6 +326,10 @@ def make_handler(
 ):
     class StudyProxyHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def setup(self) -> None:
+            super().setup()
+            self.connection.settimeout(15.0)
 
         def log_message(self, fmt: str, *args) -> None:
             # Never log request bodies, auth headers, or API keys.
@@ -400,7 +410,11 @@ def make_handler(
                 self._send_json(413, {"error": f"请求体过大，单次上限 {config.max_body_bytes} 字节"})
                 return
 
-            raw_body = self.rfile.read(content_length)
+            try:
+                raw_body = self.rfile.read(content_length)
+            except TimeoutError:
+                self._send_json(408, {"error": "读取请求超时，请重试"})
+                return
             try:
                 body_obj = json.loads(raw_body.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):

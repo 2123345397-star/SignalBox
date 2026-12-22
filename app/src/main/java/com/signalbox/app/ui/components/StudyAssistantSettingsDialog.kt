@@ -44,6 +44,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +61,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.signalbox.app.BuildConfig
 import com.signalbox.app.data.local.FloatingBallMode
 import com.signalbox.app.data.local.FloatingBallSize
@@ -69,6 +73,8 @@ import com.signalbox.app.data.local.StudyAssistantSettings
 import com.signalbox.app.reminder.ReminderScheduler
 import com.signalbox.app.util.NotificationPermissionHelper
 import com.signalbox.app.ui.theme.SignalBoxPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 private data class RingtoneOption(
@@ -152,8 +158,13 @@ fun StudyAssistantSettingsDialog(
         onDispose { stopPreview() }
     }
 
-    val builtInRingtones = remember(context) {
-        loadSystemRingtoneOptions(context)
+    var builtInRingtones by remember {
+        mutableStateOf(listOf(RingtoneOption(title = "系统默认闹铃", uriString = "")))
+    }
+    LaunchedEffect(context) {
+        builtInRingtones = withContext(Dispatchers.IO) {
+            loadSystemRingtoneOptions(context.applicationContext)
+        }
     }
 
     val ringtonePickerLauncher = rememberLauncherForActivityResult(
@@ -177,8 +188,16 @@ fun StudyAssistantSettingsDialog(
         }
     }
 
-    val guardStatus = remember {
-        NotificationPermissionHelper.readStatus(context)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var guardStatus by remember { mutableStateOf(NotificationPermissionHelper.readStatus(context)) }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                guardStatus = NotificationPermissionHelper.readStatus(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val listenerEnabled = guardStatus.listenerEnabled
 
@@ -429,8 +448,12 @@ fun StudyAssistantSettingsDialog(
                             ) {
                                 FilledTonalButton(
                                     onClick = {
-                                        ReminderScheduler.sendTestPopupReminder(context, currentReminderPrefs())
-                                        onFeedback("已发出测试弹窗${if (vibrateEnabled) "并震动一下" else ""}")
+                                        val sent = ReminderScheduler.sendTestPopupReminder(context, currentReminderPrefs())
+                                        if (sent) {
+                                            onFeedback("已发出测试弹窗${if (vibrateEnabled) "并震动一下" else ""}")
+                                        } else {
+                                            onFeedback("尚未开启通知权限，请先在上方通知保活引导中授权")
+                                        }
                                     },
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.weight(1f)
@@ -759,14 +782,15 @@ private fun loadSystemRingtoneOptions(context: android.content.Context): List<Ri
         val manager = RingtoneManager(context).apply {
             setType(RingtoneManager.TYPE_ALARM)
         }
-        val cursor = manager.cursor ?: return@runCatching
-        var added = 0
-        while (cursor.moveToNext() && added < 5) {
-            val title = cursor.getString(RingtoneManager.TITLE_COLUMN_INDEX)?.trim().orEmpty()
-            val uri = manager.getRingtoneUri(cursor.position)?.toString().orEmpty()
-            if (title.isNotBlank() && uri.isNotBlank() && list.none { it.uriString == uri }) {
-                list.add(RingtoneOption(title = title, uriString = uri))
-                added++
+        manager.cursor?.use { cursor ->
+            var added = 0
+            while (cursor.moveToNext() && added < 5) {
+                val title = cursor.getString(RingtoneManager.TITLE_COLUMN_INDEX)?.trim().orEmpty()
+                val uri = manager.getRingtoneUri(cursor.position)?.toString().orEmpty()
+                if (title.isNotBlank() && uri.isNotBlank() && list.none { it.uriString == uri }) {
+                    list.add(RingtoneOption(title = title, uriString = uri))
+                    added++
+                }
             }
         }
     }

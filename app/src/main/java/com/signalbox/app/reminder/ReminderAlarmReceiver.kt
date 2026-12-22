@@ -122,18 +122,35 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                         )
                     }
                     ReminderIntensity.STRONG_ALARM -> {
-                        if (reminderPrefs.deliveryMode == ReminderDeliveryMode.POPUP_ONLY) {
-                            if (reminderPrefs.vibrateEnabled) {
-                                ReminderScheduler.vibrateOnce(appContext, 220L)
+                        when (reminderPrefs.deliveryMode) {
+                            ReminderDeliveryMode.POPUP_ONLY -> {
+                                if (reminderPrefs.vibrateEnabled) {
+                                    ReminderScheduler.vibrateOnce(appContext, 220L)
+                                }
+                                postStrongPopupNotification(appContext, item, reasonLabel)
                             }
-                            postStrongPopupNotification(appContext, item, reasonLabel)
-                        } else {
-                            if (reminderPrefs.vibrateEnabled &&
-                                reminderPrefs.deliveryMode == ReminderDeliveryMode.RING_AND_POPUP
-                            ) {
-                                ReminderScheduler.vibrateOnce(appContext, 180L)
+                            ReminderDeliveryMode.RING_ONLY -> {
+                                if (reminderPrefs.vibrateEnabled) {
+                                    ReminderScheduler.vibrateOnce(appContext, 220L)
+                                }
+                                postStrongAlarmNotification(
+                                    context = appContext,
+                                    item = item,
+                                    reasonLabel = reasonLabel,
+                                    showFullScreenPopup = false
+                                )
                             }
-                            postStrongAlarmNotification(appContext, item, reasonLabel)
+                            ReminderDeliveryMode.RING_AND_POPUP -> {
+                                if (reminderPrefs.vibrateEnabled && !ReminderScheduler.canUseFullScreenIntent(appContext)) {
+                                    ReminderScheduler.vibrateOnce(appContext, 220L)
+                                }
+                                postStrongAlarmNotification(
+                                    context = appContext,
+                                    item = item,
+                                    reasonLabel = reasonLabel,
+                                    showFullScreenPopup = true
+                                )
+                            }
                         }
                     }
                 }
@@ -240,7 +257,8 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
     private fun postStrongAlarmNotification(
         context: Context,
         item: SignalItem,
-        reasonLabel: String
+        reasonLabel: String,
+        showFullScreenPopup: Boolean = true
     ) {
         val notifyId = ReminderScheduler.notificationIdFor(item.id, ReminderIntensity.STRONG_ALARM)
         val fullScreenIntent = StrongReminderActivity.createIntent(
@@ -260,7 +278,11 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         val deadlinePart = item.deadline?.format(deadlineFormatter)
             ?: item.deadlineText?.takeIf { it.isNotBlank() }
             ?: "请尽快确认"
-        val shortText = "$reasonLabel · 截止 $deadlinePart，点此进入强提醒页"
+        val shortText = if (showFullScreenPopup) {
+            "$reasonLabel · 截止 $deadlinePart，点此进入强提醒页"
+        } else {
+            "$reasonLabel · 截止 $deadlinePart（仅响铃提醒）"
+        }
         val bigText = buildString {
             if (item.courseOrGroup.isNotBlank()) {
                 append("课程/群：")
@@ -278,9 +300,9 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             }
         }
 
-        val notification = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_STRONG_ALARMS)
+        val builder = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_STRONG_ALARMS)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("紧急强提醒 · ${item.title}")
+            .setContentTitle(if (showFullScreenPopup) "紧急强提醒 · ${item.title}" else "闹铃提醒 · ${item.title}")
             .setContentText(shortText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
             .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -288,14 +310,15 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
             .setContentIntent(fullScreenPendingIntent)
-            .setFullScreenIntent(fullScreenPendingIntent, true)
             .addAction(0, "已提交完成", completePendingIntent)
-            .build()
-            .apply {
-                if (!ReminderScheduler.canUseFullScreenIntent(context)) {
-                    flags = flags or Notification.FLAG_INSISTENT
-                }
+        if (showFullScreenPopup) {
+            builder.setFullScreenIntent(fullScreenPendingIntent, true)
+        }
+        val notification = builder.build().apply {
+            if (showFullScreenPopup && !ReminderScheduler.canUseFullScreenIntent(context)) {
+                flags = flags or Notification.FLAG_INSISTENT
             }
+        }
 
         runCatching { NotificationManagerCompat.from(context).notify(notifyId, notification) }
     }

@@ -302,13 +302,13 @@ fun SignalCard(
             }
 
             val summaryText = (item.summary.takeIf { it.isNotBlank() } ?: item.rawContent.take(60)).trim()
-            if (summaryText.isNotEmpty()) {
+            if (summaryText.isNotEmpty() && !expanded) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = summaryText,
                     style = MaterialTheme.typography.bodySmall,
                     color = SignalBoxPalette.InkMuted,
-                    maxLines = if (expanded) 4 else 1,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth()
                 )

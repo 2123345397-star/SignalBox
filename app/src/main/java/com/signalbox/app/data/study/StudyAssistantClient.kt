@@ -12,6 +12,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
@@ -69,7 +71,7 @@ class StudyAssistantClient(
                 }
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val rawBody = stream?.use { it.readBytes().toString(StandardCharsets.UTF_8) }.orEmpty()
+                val rawBody = readUtf8Bounded(stream)
                 val json = runCatching { JSONObject(rawBody) }.getOrNull()
 
                 if (code !in 200..299) {
@@ -159,7 +161,7 @@ class StudyAssistantClient(
                 }
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val rawBody = stream?.use { it.readBytes().toString(StandardCharsets.UTF_8) }.orEmpty()
+                val rawBody = readUtf8Bounded(stream)
                 val json = runCatching { JSONObject(rawBody) }.getOrNull()
                 if (code !in 200..299) {
                     val serverError = json?.optString("error")?.takeIf { it.isNotBlank() }
@@ -224,17 +226,36 @@ class StudyAssistantClient(
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: java.net.SocketTimeoutException) {
+            Result.failure(IllegalStateException("AI 整理超时，请缩短文本或直接使用本地解析导入"))
         } catch (e: Exception) {
             Result.failure(
                 IllegalStateException(
-                    e.localizedMessage?.takeIf { it.isNotBlank() } ?: "AI 整理超时，请直接使用本地解析导入"
+                    e.localizedMessage?.takeIf { it.isNotBlank() } ?: "AI 整理失败，请检查网络或使用本地解析导入"
                 )
             )
+        }
+    }
+
+    private fun readUtf8Bounded(stream: InputStream?, maxBytes: Int = MAX_RESPONSE_BYTES): String {
+        if (stream == null) return ""
+        return stream.use { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8_192)
+            var remaining = maxBytes
+            while (remaining > 0) {
+                val read = input.read(buffer, 0, minOf(buffer.size, remaining))
+                if (read <= 0) break
+                output.write(buffer, 0, read)
+                remaining -= read
+            }
+            output.toString(StandardCharsets.UTF_8.name())
         }
     }
 
     companion object {
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val READ_TIMEOUT_MS = 90_000
+        private const val MAX_RESPONSE_BYTES = 512 * 1024
     }
 }

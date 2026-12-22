@@ -20,6 +20,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.signalbox.app.MainActivity
 import com.signalbox.app.data.local.ReminderPreferences
+import com.signalbox.app.service.NotificationAlertHelper
 import com.signalbox.app.util.NotificationPermissionHelper
 import com.signalbox.domain.model.ReminderIntensity
 import com.signalbox.domain.model.SignalItem
@@ -34,9 +35,11 @@ import java.time.ZoneId
  */
 object ReminderScheduler {
 
-    const val CHANNEL_GENTLE_REMINDERS = "signalbox_gentle_reminders"
-    const val CHANNEL_STRONG_ALARMS = "signalbox_strong_alarms"
+    const val CHANNEL_GENTLE_REMINDERS = "signalbox_gentle_reminders_v2"
+    const val CHANNEL_STRONG_ALARMS = "signalbox_strong_alarms_v2"
     const val CHANNEL_STRONG_POPUP = "signalbox_strong_popup"
+    private const val LEGACY_CHANNEL_GENTLE_REMINDERS = "signalbox_gentle_reminders"
+    private const val LEGACY_CHANNEL_STRONG_ALARMS = "signalbox_strong_alarms"
 
     const val ACTION_TRIGGER_REMINDER = "com.signalbox.app.action.TRIGGER_REMINDER"
     const val ACTION_MARK_COMPLETED_FROM_NOTIFICATION =
@@ -113,13 +116,17 @@ object ReminderScheduler {
     fun ensureReminderChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
 
+        // 清理旧版硬编码强制震动的通知渠道，确保设置页的「提醒时震动」开关真实生效
+        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_GENTLE_REMINDERS) }
+        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_STRONG_ALARMS) }
+
         val gentleChannel = NotificationChannel(
             CHANNEL_GENTLE_REMINDERS,
             "温和待办提醒",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
             description = "距截止较充裕时的温和提醒弹窗，点击进入信标箱查看或一键打卡"
-            enableVibration(true)
+            enableVibration(false)
         }
 
         val strongChannel = NotificationChannel(
@@ -127,9 +134,8 @@ object ReminderScheduler {
             "紧急强提醒闹铃",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "临近截止 6 小时内或强提醒节点的闹铃、强震动与全屏大字告警"
-            enableVibration(true)
-            vibrationPattern = longArrayOf(0L, 500L, 250L, 500L, 250L, 700L)
+            description = "临近截止 6 小时内或强提醒节点的闹铃与全屏大字告警"
+            enableVibration(false)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             setBypassDnd(true)
             val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
@@ -148,7 +154,7 @@ object ReminderScheduler {
             "QQ式弹窗提醒",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "高优先级顶部横幅弹窗提醒，配合轻震动提示"
+            description = "高优先级顶部横幅弹窗提醒，震动由应用设置统一控制"
             setSound(null, null)
             enableVibration(false)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
@@ -176,7 +182,10 @@ object ReminderScheduler {
     }
 
     @android.annotation.SuppressLint("MissingPermission")
-    fun sendTestPopupReminder(context: Context, prefs: ReminderPreferences) {
+    fun sendTestPopupReminder(context: Context, prefs: ReminderPreferences): Boolean {
+        if (!NotificationAlertHelper.canPostNotifications(context)) {
+            return false
+        }
         ensureReminderChannels(context)
         if (prefs.vibrateEnabled) {
             vibrateOnce(context, 180L)
@@ -202,7 +211,10 @@ object ReminderScheduler {
             .setAutoCancel(true)
             .setContentIntent(contentPendingIntent)
             .build()
-        runCatching { NotificationManagerCompat.from(context).notify(99_001, notification) }
+        return runCatching {
+            NotificationManagerCompat.from(context).notify(99_001, notification)
+            true
+        }.getOrDefault(false)
     }
 
     fun notificationIdFor(signalId: String, intensity: ReminderIntensity): Int {

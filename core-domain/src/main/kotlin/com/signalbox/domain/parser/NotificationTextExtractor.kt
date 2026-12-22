@@ -58,7 +58,11 @@ class NotificationTextExtractor {
          */
         fun stripSenderPrefix(text: String): String {
             var cleaned = text.trim()
-            cleaned = msgCountPrefixRegex.replace(cleaned, "").trim()
+            while (msgCountPrefixRegex.containsMatchIn(cleaned)) {
+                val next = msgCountPrefixRegex.replaceFirst(cleaned, "").trim()
+                if (next == cleaned) break
+                cleaned = next
+            }
             val match = senderPrefixRegex.find(cleaned)
             if (match != null) {
                 val candidate = match.groupValues[1].trim()
