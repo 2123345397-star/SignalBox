@@ -448,6 +448,8 @@ fun FloatingHintBanner(
 fun StudyExplainSheet(
     questionText: String,
     isExplaining: Boolean,
+    explainingProgress: String? = null,
+    detectedQuestionCount: Int = 0,
     explanationText: String?,
     explanationMeta: String?,
     errorMessage: String?,
@@ -722,7 +724,15 @@ fun StudyExplainSheet(
                     shape = RoundedCornerShape(16.dp),
                     minLines = 3,
                     maxLines = 6,
-                    label = { Text("当前页面提取内容（支持多题与手动裁剪）") },
+                    label = {
+                        Text(
+                            if (detectedQuestionCount > 0) {
+                                "当前页已抓取 $detectedQuestionCount 题（可手动裁剪）"
+                            } else {
+                                "当前页面提取内容（支持多题与手动裁剪）"
+                            }
+                        )
+                    },
                     placeholder = { Text("点小信箱自动读取当前页题目，或直接粘贴练习题") }
                 )
 
@@ -751,7 +761,7 @@ fun StudyExplainSheet(
                                 color = Color.White
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("正在分析…")
+                            Text(explainingProgress?.takeIf { it.isNotBlank() } ?: "正在分析…")
                         } else {
                             Text("生成答案与解析")
                         }

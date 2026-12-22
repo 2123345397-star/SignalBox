@@ -17,6 +17,74 @@ data class StudySolutionCard(
 object StudySolutionParser {
 
     private val sectionHeaderRegex = Regex("""【(参考答案|答案|知识点|解题思路|分步解析|解析)】""")
+    private val numberedQuestionStartRegex = Regex("""^(?:第\s*\d+\s*题|\d{1,3}\s*[.、．)）])""")
+    const val BATCH_SEPARATOR = "\n\n---\n\n"
+
+    /**
+     * 将单页抓取或用户粘贴的多题文本切分为独立题块，保留每题自带的原题号。
+     */
+    fun splitRawTextIntoQuestionBlocks(rawText: String): List<String> {
+        val cleaned = rawText.replace("\r\n", "\n").replace('\r', '\n').trim()
+        if (cleaned.isBlank()) return emptyList()
+        if (cleaned.contains(BATCH_SEPARATOR)) {
+            return cleaned.split(BATCH_SEPARATOR).map { it.trim() }.filter { it.length >= 4 }
+        }
+        val lines = cleaned.lines()
+        val blocks = mutableListOf<String>()
+        val current = StringBuilder()
+        var startedNumbered = false
+        for (line in lines) {
+            val trimmed = line.trim()
+            val isNewQuestion = trimmed.isNotEmpty() && numberedQuestionStartRegex.containsMatchIn(trimmed)
+            if (isNewQuestion && current.isNotBlank() && startedNumbered) {
+                blocks.add(current.toString().trim())
+                current.setLength(0)
+            }
+            if (isNewQuestion) {
+                startedNumbered = true
+            }
+            if (trimmed.isNotEmpty() || current.isNotEmpty()) {
+                if (current.isNotEmpty()) current.append('\n')
+                current.append(line.trimEnd())
+            }
+        }
+        if (current.isNotBlank()) {
+            blocks.add(current.toString().trim())
+        }
+        return if (blocks.size >= 2) blocks.filter { it.length >= 4 } else listOf(cleaned)
+    }
+
+    /**
+     * 按题数与字符上限对当前页题块分批，避免单次模型调用超时或截断。
+     */
+    fun splitQuestionBatches(
+        blocks: List<String>,
+        maxQuestionsPerBatch: Int = 5,
+        maxBatchChars: Int = 3000
+    ): List<List<String>> {
+        val valid = blocks.map { it.trim() }.filter { it.length >= 4 }
+        if (valid.isEmpty()) return emptyList()
+        val sepLen = BATCH_SEPARATOR.length
+        val batches = mutableListOf<List<String>>()
+        var current = mutableListOf<String>()
+        var currentLen = 0
+
+        for (block in valid) {
+            val trimmedBlock = if (block.length > maxBatchChars) block.take(maxBatchChars).trimEnd() else block
+            val projected = if (current.isEmpty()) trimmedBlock.length else currentLen + sepLen + trimmedBlock.length
+            if (current.isNotEmpty() && (current.size >= maxQuestionsPerBatch || projected > maxBatchChars)) {
+                batches.add(current)
+                current = mutableListOf()
+                currentLen = 0
+            }
+            current.add(trimmedBlock)
+            currentLen = if (current.size == 1) trimmedBlock.length else currentLen + sepLen + trimmedBlock.length
+        }
+        if (current.isNotEmpty()) {
+            batches.add(current)
+        }
+        return batches
+    }
 
     fun parse(rawText: String): StudySolutionCard {
         val cleaned = rawText.trim()

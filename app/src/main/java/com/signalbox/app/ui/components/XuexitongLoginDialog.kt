@@ -54,6 +54,7 @@ import com.signalbox.app.data.study.StudyAssistantClient
 import com.signalbox.app.data.xuexitong.XuexitongCookieStore
 import com.signalbox.app.data.xuexitong.XuexitongSyncClient
 import com.signalbox.domain.service.StudyPageGuard
+import com.signalbox.domain.service.StudySolutionParser
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -66,6 +67,9 @@ private const val XUEXITONG_OFFICIAL_HOME_URL = "https://i.chaoxing.com/base"
 private const val XUEXITONG_MOBILE_UA =
     "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
+private const val MAX_BATCH_CHARS = 3_000
+private const val MAX_QUESTIONS_PER_BATCH = 5
+
 private const val JS_PAGE_GUARD_PROBE = """
 (function() {
   var title = document.title || '';
@@ -73,6 +77,24 @@ private const val JS_PAGE_GUARD_PROBE = """
   try {
     snippet = (document.body && document.body.innerText) ? document.body.innerText.slice(0, 450) : '';
   } catch (e) {}
+  var selectors = ['.questionLi', '.TiMu', '.mark_item', '[data-questionid]', '.singleQuesId', '.Zy_TItle'];
+  function countDocQuestions(doc) {
+    if (!doc) return 0;
+    for (var s = 0; s < selectors.length; s++) {
+      var sel = selectors[s];
+      var nodes = doc.querySelectorAll(sel);
+      if (nodes.length === 0) continue;
+      var cnt = 0;
+      for (var i = 0; i < nodes.length; i++) {
+        if (nodes[i].querySelector && nodes[i].querySelector(sel)) continue;
+        var t = (nodes[i].innerText || '').trim();
+        if (t.length >= 6) cnt++;
+      }
+      if (cnt > 0) return cnt;
+    }
+    return 0;
+  }
+  var questionCount = countDocQuestions(document);
   try {
     var frames = document.querySelectorAll('iframe');
     for (var i = 0; i < frames.length; i++) {
@@ -83,14 +105,16 @@ private const val JS_PAGE_GUARD_PROBE = """
         if (doc.body && doc.body.innerText) {
           snippet += ' ' + doc.body.innerText.slice(0, 220);
         }
+        questionCount += countDocQuestions(doc);
       } catch (e2) {}
     }
   } catch (e3) {}
-  return JSON.stringify({ title: title, snippet: snippet.slice(0, 950) });
+  return JSON.stringify({ title: title, snippet: snippet.slice(0, 950), questionCount: questionCount });
 })();
 """
 
-// Viewport-first read-only extractor: user selection > up to 6 visible question blocks near viewport > clipped page text.
+// Single-page read-only extractor (no scrolling required, zero cross-page requests, no question/char cap on capture):
+// selection > all question blocks on current page & same-origin iframes > full page text.
 private const val JS_EXTRACT_PAGE_QUESTIONS = """
 (function() {
   function readSelection(win) {
@@ -100,34 +124,24 @@ private const val JS_EXTRACT_PAGE_QUESTIONS = """
     } catch (e) {}
     return '';
   }
-  function collectViewportQuestions(doc, win, out, seen) {
+  function collectAllQuestions(doc, out, seen) {
     if (!doc) return;
-    var vh = (win && win.innerHeight) ? win.innerHeight : 900;
     var selectors = ['.questionLi', '.TiMu', '.mark_item', '[data-questionid]', '.singleQuesId', '.Zy_TItle'];
     for (var s = 0; s < selectors.length; s++) {
-      var nodes = doc.querySelectorAll(selectors[s]);
+      var sel = selectors[s];
+      var nodes = doc.querySelectorAll(sel);
       if (nodes.length === 0) continue;
+      var matched = 0;
       for (var i = 0; i < nodes.length; i++) {
-        var r = nodes[i].getBoundingClientRect ? nodes[i].getBoundingClientRect() : null;
-        if (!r || r.bottom < -120 || r.top > vh * 1.8) continue;
+        if (nodes[i].querySelector && nodes[i].querySelector(sel)) continue;
         var txt = (nodes[i].innerText || '').trim();
         if (txt.length >= 6 && !seen[txt]) {
           seen[txt] = true;
-          out.push(txt.slice(0, 900));
-        }
-        if (out.length >= 6) return;
-      }
-      if (out.length === 0) {
-        for (var k = 0; k < nodes.length; k++) {
-          var t2 = (nodes[k].innerText || '').trim();
-          if (t2.length >= 6 && !seen[t2]) {
-            seen[t2] = true;
-            out.push(t2.slice(0, 900));
-          }
-          if (out.length >= 6) return;
+          out.push(txt);
+          matched++;
         }
       }
-      if (out.length > 0) return;
+      if (matched > 0) return;
     }
   }
   var sel = readSelection(window);
@@ -140,26 +154,38 @@ private const val JS_EXTRACT_PAGE_QUESTIONS = """
       } catch (e) {}
     }
   }
-  if (sel) return sel.slice(0, 3500);
+  if (sel) {
+    return JSON.stringify({ mode: 'selection', blocks: [sel] });
+  }
 
   var blocks = [];
   var seen = {};
-  collectViewportQuestions(document, window, blocks, seen);
+  collectAllQuestions(document, blocks, seen);
   var frames = document.querySelectorAll('iframe');
   for (var j = 0; j < frames.length; j++) {
     try {
-      collectViewportQuestions(frames[j].contentDocument, frames[j].contentWindow, blocks, seen);
+      collectAllQuestions(frames[j].contentDocument, blocks, seen);
     } catch (e) {}
-    if (blocks.length >= 6) break;
   }
   if (blocks.length > 0) {
-    return blocks.join('\n\n---\n\n').slice(0, 3500);
+    return JSON.stringify({ mode: 'questions', blocks: blocks });
   }
   var raw = '';
   try {
     if (document.body && document.body.innerText) raw = document.body.innerText.trim();
   } catch (e) {}
-  return raw.slice(0, 3200);
+  if (raw.length < 40) {
+    for (var k = 0; k < frames.length; k++) {
+      try {
+        var fd = frames[k].contentDocument;
+        if (fd && fd.body && fd.body.innerText) {
+          var ft = fd.body.innerText.trim();
+          if (ft.length > 0) raw += (raw ? '\n\n' : '') + ft;
+        }
+      } catch (e2) {}
+    }
+  }
+  return JSON.stringify({ mode: 'raw', blocks: raw ? [raw] : [] });
 })();
 """
 
@@ -206,10 +232,14 @@ fun XuexitongLoginDialog(
     var showStudySheet by remember { mutableStateOf(false) }
     var openSheetOnHistory by remember { mutableStateOf(false) }
     var questionDraft by remember { mutableStateOf("") }
+    var extractedBlocks by remember { mutableStateOf<List<String>>(emptyList()) }
+    var detectedQuestionCount by remember { mutableIntStateOf(0) }
+    var lastHintedQuestionUrl by remember { mutableStateOf("") }
     var explanationText by remember { mutableStateOf<String?>(null) }
     var explanationMeta by remember { mutableStateOf<String?>(null) }
     var explainError by remember { mutableStateOf<String?>(null) }
     var isExplaining by remember { mutableStateOf(false) }
+    var explainingProgress by remember { mutableStateOf<String?>(null) }
     var explainRequestId by remember { mutableIntStateOf(0) }
 
     fun showHint(msg: String) {
@@ -246,6 +276,8 @@ fun XuexitongLoginDialog(
         if (examDetected) {
             explainRequestId++
             isExplaining = false
+            explainingProgress = null
+            detectedQuestionCount = 0
             showStudySheet = false
             if (browseMode && studyAssistantSettings.enabled) {
                 statusNotice = "当前为考试页，小信箱悬浮球已自动隐藏"
@@ -258,6 +290,7 @@ fun XuexitongLoginDialog(
         val effectiveUrl = url ?: currentUrl
         if (StudyPageGuard.isExamPage(effectiveUrl, webView.title, null)) {
             currentSnippet = ""
+            detectedQuestionCount = 0
             applyPageGuard(effectiveUrl, webView.title, null)
             return
         }
@@ -266,50 +299,119 @@ fun XuexitongLoginDialog(
             val obj = runCatching { JSONObject(decodeJsString(raw)) }.getOrNull()
             val probedTitle = obj?.optString("title").orEmpty().ifBlank { webView.title.orEmpty() }
             val probedSnippet = obj?.optString("snippet").orEmpty()
+            val qCount = obj?.optInt("questionCount", 0) ?: 0
             currentTitle = probedTitle
             currentSnippet = probedSnippet
             applyPageGuard(effectiveUrl, probedTitle, probedSnippet)
+            val allowedNow = browseMode &&
+                studyAssistantSettings.enabled &&
+                !isExamPageBlocked &&
+                StudyPageGuard.isStudyAssistantAllowed(effectiveUrl, probedTitle, probedSnippet)
+            detectedQuestionCount = if (allowedNow) qCount else 0
+            if (allowedNow && qCount > 0 && lastHintedQuestionUrl != effectiveUrl) {
+                lastHintedQuestionUrl = effectiveUrl
+                showHint("检测到当前页约 $qCount 题，点小信箱一键解析")
+            }
         }
     }
 
-    fun requestExplain(rawQuestion: String) {
+    fun requestExplain(rawQuestion: String, blocksOverride: List<String>? = null) {
         val client = studyAssistantClient
         if (client == null || !studyAssistantSettings.isReady) {
             onOpenStudySettings()
             return
         }
-        val cleaned = StudyPageGuard.sanitizeQuestionText(rawQuestion, maxChars = 3500)
+        val cleanedFull = StudyPageGuard.sanitizeQuestionText(rawQuestion, maxChars = Int.MAX_VALUE)
         if (!StudyPageGuard.isStudyAssistantAllowed(currentUrl, currentTitle, currentSnippet) ||
-            StudyPageGuard.isExamPage(currentUrl, currentTitle, cleaned)
+            StudyPageGuard.isExamPage(currentUrl, currentTitle, cleanedFull)
         ) {
-            applyPageGuard(currentUrl, currentTitle, cleaned)
+            applyPageGuard(currentUrl, currentTitle, cleanedFull)
             return
         }
-        if (cleaned.length < 4) {
+        if (cleanedFull.length < 4) {
             explainError = "未读取到完整题目，请划选或点「粘贴题目」"
             return
         }
+        val sourceBlocks = when {
+            !blocksOverride.isNullOrEmpty() -> blocksOverride
+            extractedBlocks.isNotEmpty() -> extractedBlocks
+            else -> StudySolutionParser.splitRawTextIntoQuestionBlocks(cleanedFull)
+        }.map { StudyPageGuard.sanitizeQuestionText(it, maxChars = MAX_BATCH_CHARS) }
+            .filter { it.length >= 4 }
+
+        val batches = StudySolutionParser.splitQuestionBatches(
+            blocks = sourceBlocks,
+            maxQuestionsPerBatch = MAX_QUESTIONS_PER_BATCH,
+            maxBatchChars = MAX_BATCH_CHARS
+        )
+        if (batches.isEmpty()) {
+            explainError = "未读取到有效题目，请划选或点「粘贴题目」"
+            return
+        }
+
         val reqId = ++explainRequestId
         isExplaining = true
+        explainingProgress = if (batches.size > 1) {
+            "正在识别第 1/${batches.size} 批（共 ${sourceBlocks.size} 题）…"
+        } else {
+            "正在分析…"
+        }
         explainError = null
         explanationText = null
         explanationMeta = null
         val savedTitle = currentTitle.ifBlank { "学习通练习" }
         scope.launch {
-            val result = client.explainQuestion(questionText = cleaned)
+            val collectedParts = mutableListOf<String>()
+            var resolvedModel = "Signal 思考模型"
+            var failedMessage: String? = null
+            for (index in batches.indices) {
+                if (isDisposed.get() || reqId != explainRequestId) return@launch
+                if (batches.size > 1) {
+                    explainingProgress = "正在识别第 ${index + 1}/${batches.size} 批（共 ${sourceBlocks.size} 题）…"
+                }
+                val batchText = batches[index].joinToString(StudySolutionParser.BATCH_SEPARATOR)
+                val result = client.explainQuestion(questionText = batchText)
+                if (isDisposed.get() || reqId != explainRequestId) return@launch
+                val failure = result.exceptionOrNull()
+                if (failure != null) {
+                    failedMessage = failure.localizedMessage ?: "分析超时，请先划选单题再试"
+                    if (failedMessage.contains("考试")) {
+                        applyPageGuard(currentUrl, currentTitle, batchText)
+                    }
+                    break
+                }
+                val res = result.getOrThrow()
+                resolvedModel = res.model.ifBlank { "Signal 思考模型" }
+                collectedParts.add(res.explanation.trim())
+                explanationText = collectedParts.joinToString("\n\n")
+                explanationMeta = if (batches.size > 1) {
+                    "$resolvedModel · 已完成 ${index + 1}/${batches.size} 批"
+                } else {
+                    resolvedModel
+                }
+            }
             if (isDisposed.get() || reqId != explainRequestId) return@launch
             isExplaining = false
-            result.onSuccess { res ->
-                explanationText = res.explanation
-                explanationMeta = res.model.ifBlank { "Signal 思考模型" }
+            explainingProgress = null
+            if (collectedParts.isNotEmpty()) {
+                val combined = collectedParts.joinToString("\n\n")
                 app.studyHistoryStore.addEntry(
-                    question = cleaned,
-                    explanation = res.explanation,
+                    question = cleanedFull,
+                    explanation = combined,
                     pageTitle = savedTitle
                 )
-                showHint("AI 分析完成，已存历史")
-            }.onFailure { err ->
-                explainError = err.localizedMessage ?: "分析超时，请先划选单题再试"
+            }
+            if (failedMessage != null) {
+                explainError = if (collectedParts.isNotEmpty()) {
+                    "已完成 ${collectedParts.size}/${batches.size} 批，后续中断：$failedMessage"
+                } else {
+                    failedMessage
+                }
+            } else {
+                showHint(
+                    if (batches.size > 1) "已解析全部 ${sourceBlocks.size} 题并存入历史"
+                    else "AI 分析完成，已存历史"
+                )
             }
         }
     }
@@ -324,23 +426,53 @@ fun XuexitongLoginDialog(
         openSheetOnHistory = false
         explainRequestId++
         isExplaining = false
+        explainingProgress = null
         explainError = null
         explanationText = null
         explanationMeta = null
         webView.evaluateJavascript(JS_EXTRACT_PAGE_QUESTIONS) { raw ->
             if (isDisposed.get()) return@evaluateJavascript
-            val cleaned = StudyPageGuard.sanitizeQuestionText(decodeJsString(raw), maxChars = 3500)
-            if (StudyPageGuard.isExamPage(currentUrl, currentTitle, cleaned)) {
-                currentSnippet = cleaned
-                applyPageGuard(currentUrl, currentTitle, cleaned)
+            val parsedObj = runCatching { JSONObject(decodeJsString(raw)) }.getOrNull()
+            val mode = parsedObj?.optString("mode").orEmpty()
+            val rawBlocks = buildList {
+                val arr = parsedObj?.optJSONArray("blocks")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val item = StudyPageGuard.sanitizeQuestionText(arr.optString(i), maxChars = Int.MAX_VALUE)
+                        if (item.length >= 4) add(item)
+                    }
+                }
+            }
+            val cleanedBlocks = when {
+                rawBlocks.size > 1 -> rawBlocks
+                rawBlocks.size == 1 && mode == "questions" -> rawBlocks
+                rawBlocks.size == 1 -> StudySolutionParser.splitRawTextIntoQuestionBlocks(rawBlocks[0])
+                else -> emptyList()
+            }
+            val joined = StudyPageGuard.sanitizeQuestionText(
+                cleanedBlocks.joinToString(StudySolutionParser.BATCH_SEPARATOR),
+                maxChars = Int.MAX_VALUE
+            )
+            if (StudyPageGuard.isExamPage(currentUrl, currentTitle, joined)) {
+                currentSnippet = joined
+                applyPageGuard(currentUrl, currentTitle, joined)
                 return@evaluateJavascript
             }
-            questionDraft = cleaned
+            extractedBlocks = cleanedBlocks
+            if (mode == "questions" && cleanedBlocks.isNotEmpty()) {
+                detectedQuestionCount = cleanedBlocks.size
+            }
+            questionDraft = joined
             showStudySheet = true
             if (autoExplain) {
-                if (cleaned.length >= 4) {
-                    showHint("已读取当前屏题目，正在解析…")
-                    requestExplain(cleaned)
+                if (joined.length >= 4) {
+                    val hintMsg = if (cleanedBlocks.size >= 2) {
+                        "已抓取当前页 ${cleanedBlocks.size} 题，正在分批解析…"
+                    } else {
+                        "已读取当前页内容，正在解析…"
+                    }
+                    showHint(hintMsg)
+                    requestExplain(joined, blocksOverride = cleanedBlocks)
                 } else {
                     explainError = "未识别到当前页文字，请划选或点「粘贴题目」"
                 }
@@ -364,11 +496,13 @@ fun XuexitongLoginDialog(
         openSheetOnHistory = false
         explainRequestId++
         isExplaining = false
+        explainingProgress = null
+        extractedBlocks = emptyList()
         explainError = null
         explanationText = null
         explanationMeta = null
         if (clip.isNotBlank()) {
-            val cleaned = StudyPageGuard.sanitizeQuestionText(clip, maxChars = 3500)
+            val cleaned = StudyPageGuard.sanitizeQuestionText(clip, maxChars = Int.MAX_VALUE)
             if (StudyPageGuard.isExamPage(currentUrl, currentTitle, cleaned)) {
                 showHint("检测到考试内容，已拒绝填入")
                 return
@@ -582,6 +716,7 @@ fun XuexitongLoginDialog(
                                         webErrorMessage = null
                                         if (!url.isNullOrBlank()) currentUrl = url
                                         currentSnippet = ""
+                                        detectedQuestionCount = 0
                                         canGoBack = view?.canGoBack() == true
                                         applyPageGuard(url ?: currentUrl, view?.title, null)
                                     },
@@ -677,6 +812,8 @@ fun XuexitongLoginDialog(
         StudyExplainSheet(
             questionText = questionDraft,
             isExplaining = isExplaining,
+            explainingProgress = explainingProgress,
+            detectedQuestionCount = extractedBlocks.size.takeIf { it > 0 } ?: detectedQuestionCount,
             explanationText = explanationText,
             explanationMeta = explanationMeta,
             errorMessage = explainError,
@@ -685,18 +822,22 @@ fun XuexitongLoginDialog(
             onQuestionTextChange = {
                 explainRequestId++
                 isExplaining = false
+                explainingProgress = null
+                extractedBlocks = emptyList()
                 questionDraft = it
                 explainError = null
             },
             onReExtract = { extractPageAndExplain(autoExplain = true) },
             onPasteFromClipboard = { clip ->
-                val cleaned = StudyPageGuard.sanitizeQuestionText(clip, maxChars = 3500)
+                val cleaned = StudyPageGuard.sanitizeQuestionText(clip, maxChars = Int.MAX_VALUE)
                 if (StudyPageGuard.isExamPage(currentUrl, currentTitle, cleaned)) {
                     explainError = "检测到考试内容，已拒绝解析"
                     return@StudyExplainSheet
                 }
                 explainRequestId++
                 isExplaining = false
+                explainingProgress = null
+                extractedBlocks = emptyList()
                 questionDraft = cleaned
                 explainError = null
                 explanationText = null
@@ -706,6 +847,8 @@ fun XuexitongLoginDialog(
             onOpenHistoryEntry = { entry ->
                 explainRequestId++
                 isExplaining = false
+                explainingProgress = null
+                extractedBlocks = emptyList()
                 questionDraft = entry.question
                 explanationText = entry.explanation
                 explanationMeta = "Signal 思考模型 · 历史记录"
@@ -721,6 +864,7 @@ fun XuexitongLoginDialog(
             onDismiss = {
                 explainRequestId++
                 isExplaining = false
+                explainingProgress = null
                 showStudySheet = false
                 openSheetOnHistory = false
             }

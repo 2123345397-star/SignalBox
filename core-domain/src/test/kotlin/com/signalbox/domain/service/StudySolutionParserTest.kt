@@ -47,4 +47,32 @@ class StudySolutionParserTest {
         assertTrue(card.rawFallback.contains("第1题"))
         assertTrue(card.rawFallback.contains("第2题"))
     }
+
+    @Test
+    fun `splits raw numbered questions preserving original indices`() {
+        val raw = """
+            5. 栈的特点是什么？
+            A. FIFO B. LIFO
+            6. 队列的特点是什么？
+            A. FIFO B. LIFO
+            7. 二叉树第4层最多几个结点？
+            A. 4 B. 8
+        """.trimIndent()
+        val blocks = StudySolutionParser.splitRawTextIntoQuestionBlocks(raw)
+        assertEquals(3, blocks.size)
+        assertTrue(blocks[0].startsWith("5."))
+        assertTrue(blocks[1].startsWith("6."))
+        assertTrue(blocks[2].startsWith("7."))
+    }
+
+    @Test
+    fun `batches 12 questions into 5-5-2 chunks within char cap`() {
+        val blocks = (1..12).map { idx -> "$idx. 示例题干内容，请选出正确答案 A 或 B。" }
+        val batches = StudySolutionParser.splitQuestionBatches(blocks, maxQuestionsPerBatch = 5, maxBatchChars = 3000)
+        assertEquals(3, batches.size)
+        assertEquals(5, batches[0].size)
+        assertEquals(5, batches[1].size)
+        assertEquals(2, batches[2].size)
+        assertTrue(batches[2][1].startsWith("12."))
+    }
 }
