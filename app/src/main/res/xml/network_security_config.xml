@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <!-- 仅对自托管阿里云更新服务器放行 HTTP 明文下载，安装包强制 SHA-256 校验 -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">47.114.104.30</domain>
+    </domain-config>
+</network-security-config>

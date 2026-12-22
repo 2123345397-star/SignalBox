@@ -424,7 +424,13 @@ class SignalRepository(
         incoming: SignalItem,
         now: LocalDateTime
     ): SignalItem {
+        val nextStatus = if (existing.status == SignalStatus.COMPLETED) {
+            SignalStatus.PENDING
+        } else {
+            existing.status
+        }
         return mergePendingConfirm(existing, incoming, now).copy(
+            status = nextStatus,
             deadline = incoming.deadline ?: existing.deadline,
             deadlineText = incoming.deadlineText ?: existing.deadlineText,
             submissionInfo = SubmissionInfo(

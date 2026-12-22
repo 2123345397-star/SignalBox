@@ -243,8 +243,15 @@ class XuexitongSyncClient(
                     BufferedReader(InputStreamReader(input, StandardCharsets.UTF_8)).readText()
                 }.orEmpty()
 
-                if (statusCode == 401 || statusCode == 403) {
-                    return HttpOutcome.SessionExpired("学习通认证已过期（HTTP $statusCode），请重新登录")
+                if (statusCode == 401) {
+                    return HttpOutcome.SessionExpired("学习通认证已过期（HTTP 401），请重新登录")
+                }
+                if (statusCode == 403) {
+                    return if (parser.isSessionExpiredResponse(body, currentUrl)) {
+                        HttpOutcome.SessionExpired("学习通认证已过期（HTTP 403），请重新登录")
+                    } else {
+                        HttpOutcome.Error("学习通拒绝访问（HTTP 403），请稍后重试")
+                    }
                 }
                 if (statusCode !in 200..299) {
                     return if (parser.isSessionExpiredResponse(body, currentUrl)) {

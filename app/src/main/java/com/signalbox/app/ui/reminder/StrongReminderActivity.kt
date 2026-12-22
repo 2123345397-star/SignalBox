@@ -4,10 +4,14 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -81,6 +85,16 @@ class StrongReminderActivity : ComponentActivity() {
 
     private var activeRingtone: Ringtone? = null
     private var activeVibrator: Vibrator? = null
+    private var activeAudioFocusRequest: AudioFocusRequest? = null
+    private var activeAlarmTimeoutJob: Job? = null
+
+    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
+            focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+        ) {
+            stopAlarmFeedback()
+        }
+    }
 
     private var currentSignalId: String = ""
     private var currentNotificationId: Int = -1
@@ -116,6 +130,11 @@ class StrongReminderActivity : ComponentActivity() {
         readExtrasAndLoad(intent)
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        stopAlarmFeedback()
+    }
+
     override fun onDestroy() {
         stopAlarmFeedback()
         cancelRelatedNotification()
@@ -126,8 +145,6 @@ class StrongReminderActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
-            val keyguardManager = getSystemService(KeyguardManager::class.java)
-            runCatching { keyguardManager?.requestDismissKeyguard(this, null) }
         } else {
             @Suppress("DEPRECATION")
             window.addFlags(
@@ -139,15 +156,26 @@ class StrongReminderActivity : ComponentActivity() {
     }
 
     private fun readExtrasAndLoad(intent: Intent?) {
+        stopAlarmFeedback()
+        cancelRelatedNotification()
+
+        val incomingNotificationId = intent?.getIntExtra(ReminderScheduler.EXTRA_NOTIFICATION_ID, -1) ?: -1
         val signalId = intent?.getStringExtra(ReminderScheduler.EXTRA_SIGNAL_ID).orEmpty()
         if (signalId.isBlank()) {
+            if (incomingNotificationId > 0) {
+                runCatching {
+                    NotificationManagerCompat.from(applicationContext).cancel(incomingNotificationId)
+                }
+            }
             finish()
             return
         }
         activeLoadJob?.cancel()
         val requestId = ++loadRequestId
         currentSignalId = signalId
-        currentNotificationId = intent?.getIntExtra(ReminderScheduler.EXTRA_NOTIFICATION_ID, -1) ?: -1
+        currentNotificationId = incomingNotificationId
+        cancelRelatedNotification()
+
         reasonLabelState = intent?.getStringExtra(ReminderScheduler.EXTRA_REASON_LABEL)
             ?.takeIf { it.isNotBlank() }
             ?: "临近截止强提醒"
@@ -186,6 +214,31 @@ class StrongReminderActivity : ComponentActivity() {
 
     private fun startAlarmFeedback() {
         stopAlarmFeedback()
+        cancelRelatedNotification()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        val alarmAudioAttributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+
+        // 申请闹钟通道音频焦点，避免与通知音或其他媒体叠播
+        runCatching {
+            val audioManager = getSystemService(AudioManager::class.java)
+            if (audioManager != null) {
+                val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(alarmAudioAttributes)
+                    .setAcceptsDelayedFocusGain(false)
+                    .setWillPauseWhenDucked(false)
+                    .setOnAudioFocusChangeListener(
+                        audioFocusChangeListener,
+                        Handler(Looper.getMainLooper())
+                    )
+                    .build()
+                audioManager.requestAudioFocus(focusRequest)
+                activeAudioFocusRequest = focusRequest
+            }
+        }
 
         // 播放系统默认闹铃铃声
         runCatching {
@@ -195,10 +248,7 @@ class StrongReminderActivity : ComponentActivity() {
             if (alarmUri != null) {
                 val ringtone = RingtoneManager.getRingtone(applicationContext, alarmUri)
                 if (ringtone != null) {
-                    ringtone.audioAttributes = AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
+                    ringtone.audioAttributes = alarmAudioAttributes
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         ringtone.isLooping = true
                     }
@@ -230,23 +280,36 @@ class StrongReminderActivity : ComponentActivity() {
                         .build()
                     vibrator.vibrate(effect, attrs)
                 } else {
-                    val audioAttrs = AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
                     @Suppress("DEPRECATION")
-                    vibrator.vibrate(effect, audioAttrs)
+                    vibrator.vibrate(effect, alarmAudioAttributes)
                 }
                 activeVibrator = vibrator
             }
         }
+
+        // 90 秒自动超时停止铃声与震动并释放常亮锁
+        activeAlarmTimeoutJob = lifecycleScope.launch {
+            delay(ALARM_AUTO_STOP_TIMEOUT_MS)
+            activeAlarmTimeoutJob = null
+            stopAlarmFeedback()
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
     }
 
     private fun stopAlarmFeedback() {
+        activeAlarmTimeoutJob?.cancel()
+        activeAlarmTimeoutJob = null
         runCatching { activeRingtone?.stop() }
         activeRingtone = null
         runCatching { activeVibrator?.cancel() }
         activeVibrator = null
+        val focusRequest = activeAudioFocusRequest
+        activeAudioFocusRequest = null
+        if (focusRequest != null) {
+            runCatching {
+                getSystemService(AudioManager::class.java)?.abandonAudioFocusRequest(focusRequest)
+            }
+        }
     }
 
     private fun cancelRelatedNotification() {
@@ -317,16 +380,59 @@ class StrongReminderActivity : ComponentActivity() {
         stopAlarmFeedback()
         cancelRelatedNotification()
 
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP
+        val launchMainAndFinish = {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            runCatching { startActivity(intent) }
+            finish()
         }
-        runCatching { startActivity(intent) }
-        finish()
+
+        val keyguardManager = getSystemService(KeyguardManager::class.java)
+        if (keyguardManager != null && keyguardManager.isKeyguardLocked) {
+            val requested = runCatching {
+                keyguardManager.requestDismissKeyguard(
+                    this,
+                    object : KeyguardManager.KeyguardDismissCallback() {
+                        override fun onDismissSucceeded() {
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed) {
+                                    launchMainAndFinish()
+                                }
+                            }
+                        }
+
+                        override fun onDismissCancelled() {
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed) {
+                                    isProcessingAction = false
+                                }
+                            }
+                        }
+
+                        override fun onDismissError() {
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed) {
+                                    isProcessingAction = false
+                                }
+                            }
+                        }
+                    }
+                )
+            }.isSuccess
+            if (!requested) {
+                isProcessingAction = false
+            }
+        } else {
+            launchMainAndFinish()
+        }
     }
 
     companion object {
+        private const val ALARM_AUTO_STOP_TIMEOUT_MS = 90_000L
+
         fun createIntent(
             context: Context,
             signalId: String,

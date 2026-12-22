@@ -40,6 +40,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,11 +60,17 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.signalbox.app.BuildConfig
+import com.signalbox.app.SharedImportPayload
 import com.signalbox.app.data.local.AssignmentNamingProfile
 import com.signalbox.app.service.NotificationAlertHelper
 import com.signalbox.app.service.NotificationLaunchAction
 import com.signalbox.app.ui.SignalBoxViewModel
 import com.signalbox.app.ui.SourceFilter
+import com.signalbox.app.ui.components.AppUpdateDialog
+import com.signalbox.app.update.AppUpdateManager
+import com.signalbox.app.update.InstallLaunchResult
+import com.signalbox.app.util.LocalImportMediaHelper
 import com.signalbox.app.ui.components.AssignmentNamingDialog
 import com.signalbox.app.ui.components.BentoCard
 import com.signalbox.app.ui.components.ImportSignalSheet
@@ -84,8 +91,12 @@ import com.signalbox.domain.model.SignalSource
 import com.signalbox.domain.model.SignalStatus
 import com.signalbox.domain.model.UrgencyLevel
 import com.signalbox.domain.parser.XiaoQPromptTemplates
+import com.signalbox.domain.service.AppUpdateRelease
+import com.signalbox.domain.service.UpdateCheckOutcome
 import com.signalbox.domain.service.UrgencyAndConflictCalculator
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -103,13 +114,17 @@ private data class DashboardMetrics(
 fun SignalBoxHomeScreen(
     viewModel: SignalBoxViewModel,
     pendingNotificationAction: NotificationLaunchAction? = null,
-    onConsumeNotificationAction: () -> Unit = {}
+    onConsumeNotificationAction: () -> Unit = {},
+    pendingSharedImport: SharedImportPayload? = null,
+    onConsumeSharedImport: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val uiState by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val updateUiState by viewModel.updateUiState.collectAsState()
 
     var showImportSheet by remember { mutableStateOf(false) }
     var showQuickAddDialog by remember { mutableStateOf(false) }
@@ -121,7 +136,17 @@ fun SignalBoxHomeScreen(
     var showNamingDialog by remember { mutableStateOf(false) }
     var namingTargetSignalId by remember { mutableStateOf<String?>(null) }
     var pendingOpenSuspectedUpdates by remember { mutableStateOf(false) }
+    var isSharedOcrRunning by remember { mutableStateOf(false) }
+    var sharedOcrJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var sharedOcrToken by remember { mutableStateOf(0L) }
     var guardStatus by remember { mutableStateOf(NotificationPermissionHelper.readStatus(context)) }
+
+    fun cancelSharedOcr() {
+        sharedOcrToken++
+        sharedOcrJob?.cancel()
+        sharedOcrJob = null
+        isSharedOcrRunning = false
+    }
 
     val reminderConfigTarget = remember(reminderConfigTargetId, uiState.allSignals) {
         reminderConfigTargetId?.let { targetId ->
@@ -190,11 +215,59 @@ fun SignalBoxHomeScreen(
 
     LaunchedEffect(Unit) {
         if (pendingNotificationAction == null &&
+            pendingSharedImport == null &&
             !guardStatus.listenerEnabled &&
             !NotificationPermissionHelper.isOnboardingDismissed(context)
         ) {
             showNotificationSetupDialog = true
         }
+        // 启动后静默检测一次阿里云自托管版本清单
+        viewModel.checkForUpdate(manual = false)
+    }
+
+    LaunchedEffect(pendingSharedImport) {
+        val payload = pendingSharedImport ?: return@LaunchedEffect
+        cancelSharedOcr()
+        showQuickAddDialog = false
+        showXuexitongLoginDialog = false
+        showSuspectedUpdateDialog = false
+        showPendingMergeSheet = false
+        showNotificationSetupDialog = false
+        reminderConfigTargetId = null
+        showNamingDialog = false
+        namingTargetSignalId = null
+        pendingOpenSuspectedUpdates = false
+
+        when (payload) {
+            is SharedImportPayload.Text -> {
+                viewModel.clearImportDraft()
+                viewModel.updateImportRawText(payload.content)
+                showImportSheet = true
+                viewModel.showFeedback("已接收分享文本，请核对预览后导入")
+            }
+
+            is SharedImportPayload.Image -> {
+                viewModel.clearImportDraft()
+                showImportSheet = true
+                val token = ++sharedOcrToken
+                isSharedOcrRunning = true
+                sharedOcrJob = scope.launch {
+                    val result = LocalImportMediaHelper.recognizeChineseTextFromUriSuspend(
+                        context = context.applicationContext,
+                        uri = payload.uri
+                    )
+                    if (sharedOcrToken != token || !showImportSheet) return@launch
+                    isSharedOcrRunning = false
+                    result.onSuccess { recognized ->
+                        viewModel.updateImportRawText(recognized)
+                        viewModel.showFeedback("截图离线 OCR 识别完成，请确认预览后导入")
+                    }.onFailure { err ->
+                        viewModel.setImportError(err.message ?: "离线识别失败，请重试")
+                    }
+                }
+            }
+        }
+        onConsumeSharedImport()
     }
 
     LaunchedEffect(pendingNotificationAction) {
@@ -429,7 +502,8 @@ fun SignalBoxHomeScreen(
                             onToggleComplete = { viewModel.toggleSignalCompleted(item.id) },
                             onDelete = { viewModel.deleteSignal(item.id) },
                             onFixTruncation = {
-                                viewModel.clearImportError()
+                                cancelSharedOcr()
+                                viewModel.clearImportDraft()
                                 viewModel.updateImportCourseHint(item.courseOrGroup)
                                 if (item.primarySource == SignalSource.QQ || item.primarySource == SignalSource.WECHAT) {
                                     viewModel.updateSingleImportSource(item.primarySource)
@@ -447,6 +521,75 @@ fun SignalBoxHomeScreen(
                     }
                 }
             }
+
+            item(key = "app-update-footer") {
+                BentoCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !updateUiState.isChecking) {
+                                if (updateUiState.availableRelease != null) {
+                                    viewModel.openUpdateDialog()
+                                } else {
+                                    viewModel.checkForUpdate(manual = true)
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "信标箱 v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SignalBoxPalette.InkPrimary
+                            )
+                            Text(
+                                text = when {
+                                    updateUiState.availableRelease != null -> "发现新版本 v${updateUiState.availableRelease!!.versionName}，点击一键更新"
+                                    updateUiState.isChecking -> "正在检查阿里云版本清单..."
+                                    else -> "纯本地处理 · 阿里云自托管更新"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (updateUiState.availableRelease != null) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    SignalBoxPalette.InkMuted
+                                }
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (updateUiState.availableRelease != null) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                SignalBoxPalette.CardMutedSurface
+                            }
+                        ) {
+                            Text(
+                                text = when {
+                                    updateUiState.availableRelease != null -> "去更新"
+                                    updateUiState.isChecking -> "检查中"
+                                    else -> "检查更新"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (updateUiState.availableRelease != null) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    SignalBoxPalette.InkSecondary
+                                },
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -458,13 +601,22 @@ fun SignalBoxHomeScreen(
             preview = uiState.importPreview,
             errorMessage = uiState.importError,
             isSubmitting = uiState.isSubmitting,
+            isParsingPreview = uiState.isParsingImportPreview,
+            isLargeImportActive = uiState.isLargeImportActive,
+            largeImportCharCount = uiState.largeImportCharCount,
+            isExternalOcrRunning = isSharedOcrRunning,
             onRawTextChange = viewModel::updateImportRawText,
             onCourseHintChange = viewModel::updateImportCourseHint,
             onSingleImportSourceChange = viewModel::updateSingleImportSource,
-            onClearDraft = viewModel::clearImportDraft,
+            onClearDraft = {
+                cancelSharedOcr()
+                viewModel.clearImportDraft()
+            },
             onClipboardEmpty = { viewModel.setImportError("剪贴板为空，请先复制群通知或小Q总结") },
+            onImportError = viewModel::setImportError,
             onConfirmImport = {
                 viewModel.confirmImport { summary ->
+                    cancelSharedOcr()
                     showImportSheet = false
                     when {
                         summary.suspectedUpdateCount > 0 -> showSuspectedUpdateDialog = true
@@ -473,6 +625,7 @@ fun SignalBoxHomeScreen(
                 }
             },
             onDismiss = {
+                cancelSharedOcr()
                 viewModel.clearImportError()
                 showImportSheet = false
             }
@@ -512,6 +665,7 @@ fun SignalBoxHomeScreen(
     if (showSuspectedUpdateDialog && uiState.suspectedUpdates.isNotEmpty()) {
         SuspectedUpdateDialog(
             records = uiState.suspectedUpdates,
+            inFlightRecordIds = uiState.inFlightMergeRecordIds,
             onOverwrite = viewModel::applySuspectedUpdate,
             onKeepOriginal = viewModel::dismissSuspectedUpdate,
             onDismiss = { showSuspectedUpdateDialog = false }
@@ -529,6 +683,7 @@ fun SignalBoxHomeScreen(
 
     if (showXuexitongLoginDialog) {
         XuexitongLoginDialog(
+            clearExistingCookies = uiState.isXuexitongConnected,
             onLoginSuccess = { cookieHeader ->
                 showXuexitongLoginDialog = false
                 viewModel.onXuexitongLoginSuccess(cookieHeader) { summary ->
@@ -553,6 +708,7 @@ fun SignalBoxHomeScreen(
     if (reminderConfigTarget != null) {
         ReminderConfigDialog(
             item = reminderConfigTarget,
+            isSaving = uiState.isSavingReminderConfig,
             onSave = { offsetsHours, customPoints ->
                 viewModel.updateSignalReminders(
                     signalId = reminderConfigTarget.id,
@@ -589,6 +745,20 @@ fun SignalBoxHomeScreen(
                 showNamingDialog = false
                 namingTargetSignalId = null
             }
+        )
+    }
+
+    val targetRelease = updateUiState.availableRelease
+    if (updateUiState.showDialog && targetRelease != null) {
+        AppUpdateDialog(
+            release = targetRelease,
+            isDownloading = updateUiState.isDownloading,
+            downloadProgress = updateUiState.downloadProgress,
+            downloadedApk = updateUiState.downloadedApk,
+            errorMessage = updateUiState.errorMessage,
+            onStartUpdate = { viewModel.startUpdateDownload(context) },
+            onInstallDownloaded = { viewModel.installDownloadedUpdate(context) },
+            onDismiss = { viewModel.dismissUpdateDialog() }
         )
     }
 }

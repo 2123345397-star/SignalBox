@@ -80,10 +80,8 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         ReminderScheduler.cancelNotificationsForSignal(appContext, signalId)
         ReminderScheduler.cancelSnoozeAlarm(appContext, signalId)
 
-        val item = app.repository.getSignalById(signalId) ?: return
-        if (item.status == SignalStatus.PENDING) {
-            app.repository.toggleCompleted(signalId)
-        }
+        app.repository.markCompletedIfPending(signalId)
+        app.rescheduleRemindersNow()
     }
 
     private suspend fun handleTriggerReminder(
@@ -92,29 +90,30 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         signalId: String,
         intent: Intent
     ) {
-        val item = app.repository.getSignalById(signalId) ?: return
-        if (item.status != SignalStatus.PENDING) return
+        val item = app.repository.getSignalById(signalId)
+        if (item != null && item.status == SignalStatus.PENDING) {
+            val now = LocalDateTime.now()
+            val intensity = intent.getStringExtra(ReminderScheduler.EXTRA_INTENSITY)
+                ?.let { raw -> runCatching { ReminderIntensity.valueOf(raw) }.getOrNull() }
+                ?: UrgencyAndConflictCalculator.resolveReminderIntensity(now, item.deadline)
 
-        val now = LocalDateTime.now()
-        val intensity = intent.getStringExtra(ReminderScheduler.EXTRA_INTENSITY)
-            ?.let { raw -> runCatching { ReminderIntensity.valueOf(raw) }.getOrNull() }
-            ?: UrgencyAndConflictCalculator.resolveReminderIntensity(now, item.deadline)
+            val reasonLabel = intent.getStringExtra(ReminderScheduler.EXTRA_REASON_LABEL)
+                ?.takeIf { it.isNotBlank() }
+                ?: if (intensity == ReminderIntensity.STRONG_ALARM) {
+                    "临近截止强提醒"
+                } else {
+                    "待办阶段提醒"
+                }
 
-        val reasonLabel = intent.getStringExtra(ReminderScheduler.EXTRA_REASON_LABEL)
-            ?.takeIf { it.isNotBlank() }
-            ?: if (intensity == ReminderIntensity.STRONG_ALARM) {
-                "临近截止强提醒"
-            } else {
-                "待办阶段提醒"
+            ReminderScheduler.ensureReminderChannels(appContext)
+            if (NotificationAlertHelper.canPostNotifications(appContext)) {
+                when (intensity) {
+                    ReminderIntensity.GENTLE -> postGentleNotification(appContext, item, reasonLabel)
+                    ReminderIntensity.STRONG_ALARM -> postStrongAlarmNotification(appContext, item, reasonLabel)
+                }
             }
-
-        ReminderScheduler.ensureReminderChannels(appContext)
-        if (!NotificationAlertHelper.canPostNotifications(appContext)) return
-
-        when (intensity) {
-            ReminderIntensity.GENTLE -> postGentleNotification(appContext, item, reasonLabel)
-            ReminderIntensity.STRONG_ALARM -> postStrongAlarmNotification(appContext, item, reasonLabel)
         }
+        app.rescheduleRemindersNow()
     }
 
     @SuppressLint("MissingPermission")
@@ -225,7 +224,9 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             .addAction(0, "已提交完成", completePendingIntent)
             .build()
             .apply {
-                flags = flags or Notification.FLAG_INSISTENT
+                if (!ReminderScheduler.canUseFullScreenIntent(context)) {
+                    flags = flags or Notification.FLAG_INSISTENT
+                }
             }
 
         runCatching { NotificationManagerCompat.from(context).notify(notifyId, notification) }

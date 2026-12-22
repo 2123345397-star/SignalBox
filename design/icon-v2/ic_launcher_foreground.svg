@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <!-- Multi-source converging signal dots (Soft Depth 3D beads, zero outer glow) -->
+    <radialGradient id="dotBlue" cx="36%" cy="30%" r="68%">
+      <stop offset="0%" stop-color="#7EB3FF"/>
+      <stop offset="42%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#1E56C5"/>
+    </radialGradient>
+    <radialGradient id="dotPurple" cx="36%" cy="30%" r="68%">
+      <stop offset="0%" stop-color="#B794FF"/>
+      <stop offset="42%" stop-color="#8B5CF6"/>
+      <stop offset="100%" stop-color="#6133CC"/>
+    </radialGradient>
+    <radialGradient id="dotPink" cx="36%" cy="30%" r="68%">
+      <stop offset="0%" stop-color="#F988BF"/>
+      <stop offset="42%" stop-color="#EC4899"/>
+      <stop offset="100%" stop-color="#BE1F6E"/>
+    </radialGradient>
+
+    <!-- Ceramic white open inbox basin (Soft Depth concave interior) -->
+    <linearGradient id="basinOuter" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="28%" stop-color="#F5F8FC"/>
+      <stop offset="100%" stop-color="#E4ECF8"/>
+    </linearGradient>
+    <radialGradient id="basinCavity" cx="50%" cy="46%" r="58%">
+      <stop offset="0%" stop-color="#F9FBFF"/>
+      <stop offset="68%" stop-color="#F1F6FD"/>
+      <stop offset="100%" stop-color="#D9E4F5"/>
+    </radialGradient>
+    <linearGradient id="basinInnerRimShadow" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#CFDCEF" stop-opacity="0.72"/>
+      <stop offset="26%" stop-color="#E3ECF9" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#F5F8FC" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Cobalt Indigo inbox tray front hull (Brand #3154D1 -> #213B9E) -->
+    <linearGradient id="trayFront" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#3C62E0"/>
+      <stop offset="24%" stop-color="#3154D1"/>
+      <stop offset="72%" stop-color="#2542AD"/>
+      <stop offset="100%" stop-color="#1E3691"/>
+    </linearGradient>
+    <!-- Subtle sculptural side sheen clipped inside tray hull -->
+    <linearGradient id="trayRimHighlight" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#96B2FF" stop-opacity="0.88"/>
+      <stop offset="35%" stop-color="#6B8EF5" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#1A2E80" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="trayBottomDepth" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#1A2F82" stop-opacity="0"/>
+      <stop offset="72%" stop-color="#1A2F82" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#14256B" stop-opacity="0.52"/>
+    </linearGradient>
+
+    <!-- Asymmetric 248° Countdown Time Ring (opaque matte frosted gradient, high contrast on #F5F8FC) -->
+    <linearGradient id="ringGrad" x1="82%" y1="78%" x2="36%" y2="8%">
+      <stop offset="0%" stop-color="#225EC2"/>
+      <stop offset="48%" stop-color="#167B88"/>
+      <stop offset="100%" stop-color="#0E967B"/>
+    </linearGradient>
+    <linearGradient id="ringFrostHighlight" x1="20%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#A8F7EB" stop-opacity="0.62"/>
+      <stop offset="55%" stop-color="#87DFDF" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#6EA6F5" stop-opacity="0.10"/>
+    </linearGradient>
+
+    <!-- Embedded Deep Emerald Beacon Core (#0E9F7F primary + #7CF7E8 crisp upper-left highlight) -->
+    <radialGradient id="beaconCore" cx="38%" cy="32%" r="68%">
+      <stop offset="0%" stop-color="#1EC29D"/>
+      <stop offset="36%" stop-color="#0E9F7F"/>
+      <stop offset="78%" stop-color="#0A8268"/>
+      <stop offset="100%" stop-color="#076B55"/>
+    </radialGradient>
+    <radialGradient id="beaconSpec" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#A6FFF4" stop-opacity="0.96"/>
+      <stop offset="55%" stop-color="#7CF7E8" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#7CF7E8" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Clip paths strictly self-contained inside geometry -->
+    <clipPath id="basinClip">
+      <path d="M 326 406 L 698 406 Q 726 406 736 432 L 760 492 L 736 704 Q 730 740 660 740 L 364 740 Q 294 740 288 704 L 264 492 L 288 432 Q 298 406 326 406 Z"/>
+    </clipPath>
+    <clipPath id="trayHullClip">
+      <path d="M 292 462 L 344 462 Q 372 462 372 490 L 372 536 A 140 140 0 0 0 652 536 L 652 490 Q 652 462 680 462 L 732 462 Q 762 462 762 492 L 740 668 Q 730.5 744 654 744 L 370 744 Q 293.5 744 284 668 L 262 492 Q 262 462 292 462 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- 1. TOP CONVERGING SIGNAL DOTS (V-formation: multi-source DDL funneling into inbox) -->
+  <g id="signal-dots">
+    <!-- Left: Sky Blue #3B82F6 -->
+    <circle cx="384" cy="286" r="34" fill="url(#dotBlue)"/>
+    <ellipse cx="373" cy="274" rx="11" ry="7" transform="rotate(-32 373 274)" fill="#D6E8FF" opacity="0.58"/>
+
+    <!-- Center-lower: Lavender Purple #8B5CF6 -->
+    <circle cx="512" cy="334" r="34" fill="url(#dotPurple)"/>
+    <ellipse cx="501" cy="322" rx="11" ry="7" transform="rotate(-32 501 322)" fill="#E9DDFF" opacity="0.58"/>
+
+    <!-- Right: Soft Rose Pink #EC4899 -->
+    <circle cx="640" cy="286" r="34" fill="url(#dotPink)"/>
+    <ellipse cx="629" cy="274" rx="11" ry="7" transform="rotate(-32 629 274)" fill="#FFD6EA" opacity="0.58"/>
+  </g>
+
+  <!-- 2. OPEN CERAMIC WHITE INBOX BASIN (Crisp #F5F8FC open mouth & recessed cavity) -->
+  <g id="inbox-ceramic-basin">
+    <!-- Outer ceramic basin body -->
+    <path d="M 326 406 L 698 406 Q 726 406 736 432 L 760 492 L 736 704 Q 730 740 660 740 L 364 740 Q 294 740 288 704 L 264 492 L 288 432 Q 298 406 326 406 Z" fill="url(#basinOuter)"/>
+
+    <!-- Concave inner floor & recessed top-rim depth (clipped inside basin) -->
+    <g clip-path="url(#basinClip)">
+      <path d="M 334 422 L 690 422 Q 714 422 722 444 L 742 496 L 722 706 L 302 706 L 282 496 L 302 444 Q 310 422 334 422 Z" fill="url(#basinCavity)"/>
+      <rect x="260" y="420" width="504" height="68" fill="url(#basinInnerRimShadow)"/>
+      <!-- Crisp bright top ceramic lip highlight -->
+      <path d="M 326 410 L 698 410 Q 722 410 731 434 L 752 486" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" opacity="0.92"/>
+      <!-- Subtle crisp inner rim line separating rim thickness from recessed floor -->
+      <path d="M 332 423 L 692 423 Q 712 423 720 444 L 738 488" fill="none" stroke="#C8D7EE" stroke-width="2.5" opacity="0.8"/>
+    </g>
+    <!-- Crisp outer ceramic rim edge stroke for clean edge separation on light backgrounds -->
+    <path d="M 326 407.5 L 698 407.5 Q 725 407.5 734.5 432.5 L 758 491 L 266 491 L 289.5 432.5 Q 299 407.5 326 407.5 Z" fill="none" stroke="#B7C9E6" stroke-width="2.5" opacity="0.72"/>
+  </g>
+
+  <!-- 3. EMBEDDED EMERALD BEACON CORE + ASYMMETRIC 248° COUNTDOWN TIME RING -->
+  <g id="countdown-beacon">
+    <!-- Asymmetric 248° Countdown Time Ring (gap points upper-right toward open mouth: -90° to +22°) -->
+    <!-- Center (512, 536), r=92, stroke=28 (r_in=78, r_out=106) -->
+    <path d="M 597.30 570.46 A 92 92 0 1 1 512 444" fill="none" stroke="url(#ringGrad)" stroke-width="28" stroke-linecap="round"/>
+    <!-- Subtle frosted inner-upper sheen strictly within the opaque arc -->
+    <path d="M 594.8 569.4 A 89.5 89.5 0 1 1 512 446.5" fill="none" stroke="url(#ringFrostHighlight)" stroke-width="7" stroke-linecap="round"/>
+    <!-- Leading-edge 12-o'clock frosted glint -->
+    <circle cx="512" cy="444" r="5.5" fill="#B5FFF3" opacity="0.82"/>
+
+    <!-- Deep Emerald Beacon Core (#0E9F7F anchored, r=46, 32px clear gap inside ring) -->
+    <circle cx="512" cy="536" r="46" fill="url(#beaconCore)"/>
+    <!-- Subtle bottom-right bounce rim inside sphere -->
+    <path d="M 541 564 A 41 41 0 0 1 486 571" fill="none" stroke="#34CFAF" stroke-width="3" stroke-linecap="round" opacity="0.45"/>
+    <!-- Small upper-left crisp specular highlight (#7CF7E8) -->
+    <ellipse cx="497" cy="519" rx="14" ry="9" transform="rotate(-34 497 519)" fill="url(#beaconSpec)"/>
+  </g>
+
+  <!-- 4. FRONT COBALT INDIGO INBOX TRAY SHELL (#3154D1 -> #213B9E, crisp open U-cutout) -->
+  <g id="inbox-cobalt-hull">
+    <path d="M 292 462 L 344 462 Q 372 462 372 490 L 372 536 A 140 140 0 0 0 652 536 L 652 490 Q 652 462 680 462 L 732 462 Q 762 462 762 492 L 740 668 Q 730.5 744 654 744 L 370 744 Q 293.5 744 284 668 L 262 492 Q 262 462 292 462 Z" fill="url(#trayFront)"/>
+
+    <!-- Self-contained Soft-Depth shading & specular top bevel (strictly clipped inside hull) -->
+    <g clip-path="url(#trayHullClip)">
+      <rect x="260" y="460" width="504" height="286" fill="url(#trayBottomDepth)"/>
+      <!-- Soft inner shoulder bevel highlight along open U-mouth -->
+      <path d="M 264 492 Q 264 464.5 292 464.5 L 344 464.5 Q 369.5 464.5 369.5 490 L 369.5 536 A 142.5 142.5 0 0 0 654.5 536 L 654.5 490 Q 654.5 464.5 680 464.5 L 732 464.5 Q 760 464.5 760 492" fill="none" stroke="url(#trayRimHighlight)" stroke-width="5" stroke-linecap="round"/>
+      <!-- Subtle lower-base upward bounce sheen for refined Soft-Depth volume -->
+      <path d="M 358 734 L 666 734" fill="none" stroke="#5A7CEB" stroke-width="4" stroke-linecap="round" opacity="0.28"/>
+    </g>
+  </g>
+</svg>

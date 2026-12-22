@@ -1,8 +1,10 @@
 package com.signalbox.app.reminder
 
+import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.util.Log
 import com.signalbox.app.SignalBoxApp
 import kotlinx.coroutines.CancellationException
@@ -46,11 +48,14 @@ class ReminderBootReceiver : BroadcastReceiver() {
 
     companion object {
         private const val TAG = "ReminderBootReceiver"
-        private val SUPPORTED_ACTIONS = setOf(
-            Intent.ACTION_BOOT_COMPLETED,
-            Intent.ACTION_MY_PACKAGE_REPLACED,
-            Intent.ACTION_TIME_CHANGED,
-            Intent.ACTION_TIMEZONE_CHANGED
-        )
+        private val SUPPORTED_ACTIONS = buildSet {
+            add(Intent.ACTION_BOOT_COMPLETED)
+            add(Intent.ACTION_MY_PACKAGE_REPLACED)
+            add(Intent.ACTION_TIME_CHANGED)
+            add(Intent.ACTION_TIMEZONE_CHANGED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED)
+            }
+        }
     }
 }

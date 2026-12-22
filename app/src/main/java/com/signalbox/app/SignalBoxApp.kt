@@ -16,6 +16,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
 
 class SignalBoxApp : Application() {
@@ -63,6 +64,12 @@ class SignalBoxApp : Application() {
 
     fun triggerReminderReschedule() {
         appScope.launch {
+            rescheduleRemindersNow()
+        }
+    }
+
+    suspend fun rescheduleRemindersNow() {
+        withContext(Dispatchers.IO) {
             try {
                 rescheduleMutex.withLock {
                     val allSignals = repository.getAllSignalsOnce()

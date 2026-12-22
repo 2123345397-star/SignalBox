@@ -1,8 +1,11 @@
 package com.signalbox.app.ui
 
+import android.content.Context
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.signalbox.app.BuildConfig
 import com.signalbox.app.data.local.AssignmentNamingProfile
 import com.signalbox.app.data.local.AssignmentNamingStore
 import com.signalbox.app.data.local.PendingMergeRecord
@@ -11,6 +14,8 @@ import com.signalbox.app.data.repository.SignalRepository
 import com.signalbox.app.data.xuexitong.XuexitongCookieStore
 import com.signalbox.app.data.xuexitong.XuexitongSyncClient
 import com.signalbox.app.data.xuexitong.XuexitongSyncResult
+import com.signalbox.app.update.AppUpdateManager
+import com.signalbox.app.update.InstallLaunchResult
 import com.signalbox.domain.model.CustomReminderPoint
 import com.signalbox.domain.model.DedupDecision
 import com.signalbox.domain.model.SignalItem
@@ -20,23 +25,31 @@ import com.signalbox.domain.model.SignalType
 import com.signalbox.domain.model.SubmissionInfo
 import com.signalbox.domain.parser.ChineseDateTimeParser
 import com.signalbox.domain.parser.ParsedDeadline
+import com.signalbox.domain.parser.QqTxtExportParser
 import com.signalbox.domain.parser.SignalTextParser
 import com.signalbox.domain.parser.TextNormalizer
 import com.signalbox.domain.parser.XiaoQBatchParser
+import com.signalbox.domain.service.AppUpdateRelease
+import com.signalbox.domain.service.UpdateCheckOutcome
 import com.signalbox.domain.service.UrgencyAndConflictCalculator
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.LocalDateTime
 import java.util.UUID
 
@@ -52,6 +65,7 @@ enum class SourceFilter(val label: String, val source: SignalSource?) {
 enum class ImportPreviewMode {
     EMPTY,
     XIAOQ_BATCH,
+    QQ_TXT_BATCH,
     SINGLE_TEXT
 }
 
@@ -63,6 +77,16 @@ data class ImportPreviewState(
 data class PendingMergeItemUi(
     val record: PendingMergeRecord,
     val existingItem: SignalItem?
+)
+
+data class AppUpdateUiState(
+    val isChecking: Boolean = false,
+    val availableRelease: AppUpdateRelease? = null,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val downloadedApk: File? = null,
+    val errorMessage: String? = null,
+    val showDialog: Boolean = false
 )
 
 data class SignalBoxUiState(
@@ -79,9 +103,15 @@ data class SignalBoxUiState(
     val importCourseHint: String = "",
     val singleImportSource: SignalSource = SignalSource.QQ,
     val importPreview: ImportPreviewState = ImportPreviewState(),
+    val isParsingImportPreview: Boolean = false,
+    val isLargeImportActive: Boolean = false,
+    val largeImportCharCount: Int = 0,
+    val largeImportSourceLabel: String? = null,
     val importError: String? = null,
     val quickAddError: String? = null,
     val isSubmitting: Boolean = false,
+    val inFlightMergeRecordIds: Set<String> = emptySet(),
+    val isSavingReminderConfig: Boolean = false,
     val isXuexitongConnected: Boolean = false,
     val isSyncingXuexitong: Boolean = false,
     val xuexitongLastSyncMillis: Long? = null,
@@ -100,9 +130,15 @@ private data class LocalControlsState(
     val importCourseHint: String = "",
     val singleImportSource: SignalSource = SignalSource.QQ,
     val importPreview: ImportPreviewState = ImportPreviewState(),
+    val isParsingImportPreview: Boolean = false,
+    val isLargeImportActive: Boolean = false,
+    val largeImportCharCount: Int = 0,
+    val largeImportSourceLabel: String? = null,
     val importError: String? = null,
     val quickAddError: String? = null,
     val isSubmitting: Boolean = false,
+    val inFlightMergeRecordIds: Set<String> = emptySet(),
+    val isSavingReminderConfig: Boolean = false,
     val isSyncingXuexitong: Boolean = false,
     val feedbackMessage: String? = null
 )
@@ -115,11 +151,19 @@ class SignalBoxViewModel(
     private val scheduleXuexitongSync: () -> Unit = {},
     private val cancelXuexitongSync: () -> Unit = {},
     private val xiaoQBatchParser: XiaoQBatchParser = XiaoQBatchParser(),
+    private val qqTxtExportParser: QqTxtExportParser = QqTxtExportParser(),
     private val signalTextParser: SignalTextParser = SignalTextParser()
 ) : ViewModel() {
 
     private val controls = MutableStateFlow(LocalControlsState())
+    private val _updateUiState = MutableStateFlow(AppUpdateUiState())
+    val updateUiState: StateFlow<AppUpdateUiState> = _updateUiState.asStateFlow()
+
     private var activeSyncRequestId: Long = 0L
+    private var importPreviewJob: Job? = null
+    private var importPreviewRequestId: Long = 0L
+    private var largeImportFullText: String? = null
+    private var hasTriggeredAutoUpdateCheck: Boolean = false
 
     private val tickerFlow: Flow<LocalDateTime> = flow {
         while (currentCoroutineContext().isActive) {
@@ -182,9 +226,15 @@ class SignalBoxViewModel(
             importCourseHint = ctrl.importCourseHint,
             singleImportSource = ctrl.singleImportSource,
             importPreview = ctrl.importPreview,
+            isParsingImportPreview = ctrl.isParsingImportPreview,
+            isLargeImportActive = ctrl.isLargeImportActive,
+            largeImportCharCount = ctrl.largeImportCharCount,
+            largeImportSourceLabel = ctrl.largeImportSourceLabel,
             importError = ctrl.importError,
             quickAddError = ctrl.quickAddError,
             isSubmitting = ctrl.isSubmitting,
+            inFlightMergeRecordIds = ctrl.inFlightMergeRecordIds,
+            isSavingReminderConfig = ctrl.isSavingReminderConfig,
             isXuexitongConnected = sessionState.isConnected,
             isSyncingXuexitong = ctrl.isSyncingXuexitong,
             xuexitongLastSyncMillis = sessionState.lastSyncMillis,
@@ -217,23 +267,51 @@ class SignalBoxViewModel(
     }
 
     fun updateImportRawText(text: String) {
+        if (text.length > LARGE_IMPORT_THRESHOLD_CHARS) {
+            updateLargeImportText(fullText = text, sourceLabel = null)
+            return
+        }
+        largeImportFullText = null
         controls.update { current ->
             current.copy(
                 importRawText = text,
-                importError = null,
-                importPreview = buildImportPreview(text, current.importCourseHint, current.singleImportSource)
+                isLargeImportActive = false,
+                largeImportCharCount = 0,
+                largeImportSourceLabel = null,
+                importError = null
             )
         }
+        scheduleImportPreviewRefresh()
+    }
+
+    fun updateLargeImportText(fullText: String, sourceLabel: String? = null) {
+        if (fullText.length <= LARGE_IMPORT_THRESHOLD_CHARS) {
+            updateImportRawText(fullText)
+            return
+        }
+        largeImportFullText = fullText
+        val previewSnippet = fullText.take(LARGE_IMPORT_PREVIEW_CHARS)
+        val resolvedLabel = sourceLabel?.takeIf { it.isNotBlank() } ?: "超长文本文件"
+        controls.update { current ->
+            current.copy(
+                importRawText = previewSnippet,
+                isLargeImportActive = true,
+                largeImportCharCount = fullText.length,
+                largeImportSourceLabel = resolvedLabel,
+                importError = null
+            )
+        }
+        scheduleImportPreviewRefresh()
     }
 
     fun updateImportCourseHint(hint: String) {
         controls.update { current ->
             current.copy(
                 importCourseHint = hint,
-                importError = null,
-                importPreview = buildImportPreview(current.importRawText, hint, current.singleImportSource)
+                importError = null
             )
         }
+        scheduleImportPreviewRefresh()
     }
 
     fun updateSingleImportSource(source: SignalSource) {
@@ -241,10 +319,10 @@ class SignalBoxViewModel(
         controls.update { current ->
             current.copy(
                 singleImportSource = allowed,
-                importError = null,
-                importPreview = buildImportPreview(current.importRawText, current.importCourseHint, allowed)
+                importError = null
             )
         }
+        scheduleImportPreviewRefresh()
     }
 
     fun setImportError(message: String?) {
@@ -260,11 +338,18 @@ class SignalBoxViewModel(
     }
 
     fun clearImportDraft() {
+        importPreviewJob?.cancel()
+        importPreviewRequestId++
+        largeImportFullText = null
         controls.update {
             it.copy(
                 importRawText = "",
                 importCourseHint = "",
                 importPreview = ImportPreviewState(),
+                isParsingImportPreview = false,
+                isLargeImportActive = false,
+                largeImportCharCount = 0,
+                largeImportSourceLabel = null,
                 importError = null
             )
         }
@@ -273,36 +358,113 @@ class SignalBoxViewModel(
     fun confirmImport(onCompleted: (ImportSummary) -> Unit = {}) {
         val current = controls.value
         if (current.isSubmitting) return
-        val freshPreview = buildImportPreview(
-            rawText = current.importRawText,
-            courseHint = current.importCourseHint,
-            singleSource = current.singleImportSource
-        )
-        if (freshPreview.items.isEmpty()) {
+        val effectiveText = currentEffectiveImportText(current)
+        if (effectiveText.isBlank()) {
             controls.update { it.copy(importError = "请先粘贴有效的群通知或小Q总结内容") }
             return
         }
 
-        controls.update { it.copy(isSubmitting = true, importError = null) }
+        importPreviewJob?.cancel()
+        importPreviewRequestId++
+        val courseHint = current.importCourseHint
+        val singleSource = current.singleImportSource
+        controls.update {
+            it.copy(
+                isSubmitting = true,
+                isParsingImportPreview = false,
+                importError = null
+            )
+        }
+
         viewModelScope.launch {
             try {
+                val freshPreview = withContext(Dispatchers.Default) {
+                    buildImportPreview(
+                        rawText = effectiveText,
+                        courseHint = courseHint,
+                        singleSource = singleSource
+                    )
+                }
+                if (freshPreview.items.isEmpty()) {
+                    controls.update {
+                        it.copy(
+                            isSubmitting = false,
+                            importPreview = freshPreview,
+                            importError = "请先粘贴有效的群通知或小Q总结内容"
+                        )
+                    }
+                    return@launch
+                }
+
                 val summary = repository.importSignals(freshPreview.items)
+                largeImportFullText = null
                 controls.update {
                     it.copy(
                         importRawText = "",
                         importCourseHint = "",
                         importPreview = ImportPreviewState(),
+                        isParsingImportPreview = false,
+                        isLargeImportActive = false,
+                        largeImportCharCount = 0,
+                        largeImportSourceLabel = null,
                         importError = null,
                         isSubmitting = false,
                         feedbackMessage = summary.toUserMessage()
                     )
                 }
                 onCompleted(summary)
+            } catch (e: CancellationException) {
+                controls.update { it.copy(isSubmitting = false) }
+                throw e
             } catch (_: Exception) {
                 controls.update {
                     it.copy(
                         isSubmitting = false,
                         importError = "导入失败，请重试"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun currentEffectiveImportText(ctrl: LocalControlsState = controls.value): String {
+        return largeImportFullText ?: ctrl.importRawText
+    }
+
+    private fun scheduleImportPreviewRefresh() {
+        importPreviewJob?.cancel()
+        val ctrl = controls.value
+        val effectiveText = currentEffectiveImportText(ctrl)
+        if (effectiveText.isBlank()) {
+            importPreviewRequestId++
+            controls.update {
+                it.copy(
+                    importPreview = ImportPreviewState(),
+                    isParsingImportPreview = false
+                )
+            }
+            return
+        }
+
+        val requestId = ++importPreviewRequestId
+        val courseHint = ctrl.importCourseHint
+        val singleSource = ctrl.singleImportSource
+        controls.update { it.copy(isParsingImportPreview = true) }
+
+        importPreviewJob = viewModelScope.launch {
+            delay(IMPORT_PREVIEW_DEBOUNCE_MS)
+            val preview = withContext(Dispatchers.Default) {
+                buildImportPreview(
+                    rawText = effectiveText,
+                    courseHint = courseHint,
+                    singleSource = singleSource
+                )
+            }
+            if (requestId == importPreviewRequestId) {
+                controls.update {
+                    it.copy(
+                        importPreview = preview,
+                        isParsingImportPreview = false
                     )
                 }
             }
@@ -390,7 +552,7 @@ class SignalBoxViewModel(
     }
 
     fun applySuspectedUpdate(recordId: String) {
-        viewModelScope.launch {
+        runMergeRecordAction(recordId) {
             val schedule = repository.applySuspectedUpdate(recordId)
             val reminderHint = if (schedule.isNotEmpty()) {
                 "已覆盖原卡片并重算 ${schedule.size} 个阶段提醒"
@@ -402,23 +564,54 @@ class SignalBoxViewModel(
     }
 
     fun dismissSuspectedUpdate(recordId: String) {
-        viewModelScope.launch {
+        runMergeRecordAction(recordId) {
             repository.dismissSuspectedUpdate(recordId)
             showFeedback("已忽略本次疑似更新，保留原卡片")
         }
     }
 
     fun confirmPendingMerge(recordId: String) {
-        viewModelScope.launch {
+        runMergeRecordAction(recordId) {
             repository.confirmPendingMerge(recordId)
             showFeedback("已合并为同一张卡片并保留双来源标签")
         }
     }
 
     fun keepPendingAsSeparate(recordId: String) {
-        viewModelScope.launch {
+        runMergeRecordAction(recordId) {
             repository.keepPendingAsSeparate(recordId)
             showFeedback("已保留为两条独立待办")
+        }
+    }
+
+    private fun runMergeRecordAction(
+        recordId: String,
+        action: suspend () -> Unit
+    ) {
+        var acquired = false
+        controls.update { current ->
+            if (recordId in current.inFlightMergeRecordIds) {
+                acquired = false
+                current
+            } else {
+                acquired = true
+                current.copy(inFlightMergeRecordIds = current.inFlightMergeRecordIds + recordId)
+            }
+        }
+        if (!acquired) return
+
+        viewModelScope.launch {
+            try {
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showFeedback("处理失败，请重试")
+            } finally {
+                controls.update { current ->
+                    current.copy(inFlightMergeRecordIds = current.inFlightMergeRecordIds - recordId)
+                }
+            }
         }
     }
 
@@ -441,30 +634,222 @@ class SignalBoxViewModel(
         customPoints: List<CustomReminderPoint>,
         onSuccess: () -> Unit = {}
     ) {
-        viewModelScope.launch {
-            val cleanedOffsets = offsetsHours.filter { it > 0 }.distinct().sortedDescending()
-            val cleanedPoints = customPoints.sortedBy { it.triggerAt }
-            val updated = repository.updateReminderConfig(
-                signalId = signalId,
-                reminderOffsetsHours = cleanedOffsets,
-                customReminderPoints = cleanedPoints
-            )
-            if (updated) {
-                val refreshed = repository.getSignalById(signalId)
-                val futureCount = refreshed?.let {
-                    UrgencyAndConflictCalculator.buildEscalatingReminderPlan(it, LocalDateTime.now()).size
-                } ?: 0
-                val message = when {
-                    cleanedOffsets.isEmpty() && cleanedPoints.isEmpty() -> "已关闭该待办的系统提醒"
-                    futureCount > 0 -> "已保存提醒方案，未来将触发 $futureCount 次提醒"
-                    else -> "已保存提醒方案（当前暂无未来可触发节点）"
-                }
-                showFeedback(message)
-                onSuccess()
+        var acquired = false
+        controls.update { current ->
+            if (current.isSavingReminderConfig) {
+                acquired = false
+                current
             } else {
-                showFeedback("未找到该待办，无法保存提醒方案")
+                acquired = true
+                current.copy(isSavingReminderConfig = true)
             }
         }
+        if (!acquired) return
+
+        viewModelScope.launch {
+            try {
+                val cleanedOffsets = offsetsHours.filter { it > 0 }.distinct().sortedDescending()
+                val cleanedPoints = customPoints.sortedBy { it.triggerAt }
+                val updated = repository.updateReminderConfig(
+                    signalId = signalId,
+                    reminderOffsetsHours = cleanedOffsets,
+                    customReminderPoints = cleanedPoints
+                )
+                if (updated) {
+                    val refreshed = repository.getSignalById(signalId)
+                    val futureCount = refreshed?.let {
+                        UrgencyAndConflictCalculator.buildEscalatingReminderPlan(it, LocalDateTime.now()).size
+                    } ?: 0
+                    val message = when {
+                        cleanedOffsets.isEmpty() && cleanedPoints.isEmpty() -> "已关闭该待办的系统提醒"
+                        futureCount > 0 -> "已保存提醒方案，未来将触发 $futureCount 次提醒"
+                        else -> "已保存提醒方案（当前暂无未来可触发节点）"
+                    }
+                    showFeedback(message)
+                    onSuccess()
+                } else {
+                    showFeedback("未找到该待办，无法保存提醒方案")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showFeedback("保存提醒方案失败，请重试")
+            } finally {
+                controls.update { it.copy(isSavingReminderConfig = false) }
+            }
+        }
+    }
+
+    fun checkForUpdate(manual: Boolean) {
+        if (!manual && hasTriggeredAutoUpdateCheck) return
+        val current = _updateUiState.value
+        if (current.isChecking || current.isDownloading) return
+        if (!manual) {
+            hasTriggeredAutoUpdateCheck = true
+        }
+
+        _updateUiState.update { it.copy(isChecking = true) }
+        viewModelScope.launch {
+            try {
+                val result = AppUpdateManager.checkForUpdate()
+                result.onSuccess { outcome ->
+                    when (outcome) {
+                        is UpdateCheckOutcome.UpdateAvailable -> {
+                            _updateUiState.update { state ->
+                                val sameRelease =
+                                    state.availableRelease?.versionCode == outcome.release.versionCode
+                                state.copy(
+                                    isChecking = false,
+                                    availableRelease = outcome.release,
+                                    downloadedApk = if (sameRelease) state.downloadedApk else null,
+                                    downloadProgress = if (sameRelease) state.downloadProgress else 0f,
+                                    errorMessage = null,
+                                    showDialog = true
+                                )
+                            }
+                        }
+
+                        UpdateCheckOutcome.UpToDate -> {
+                            _updateUiState.update { it.copy(isChecking = false) }
+                            if (manual) {
+                                showFeedback("当前已是最新版本（v${BuildConfig.VERSION_NAME}）")
+                            }
+                        }
+
+                        is UpdateCheckOutcome.InvalidManifest -> {
+                            _updateUiState.update { it.copy(isChecking = false) }
+                            if (manual) {
+                                showFeedback("暂未检测到可安装的新版本（${outcome.reason}）")
+                            }
+                        }
+                    }
+                }.onFailure { err ->
+                    _updateUiState.update { it.copy(isChecking = false) }
+                    if (manual) {
+                        showFeedback("检查更新失败：${err.localizedMessage ?: "请检查网络"}")
+                    }
+                }
+            } catch (e: CancellationException) {
+                _updateUiState.update { it.copy(isChecking = false) }
+                throw e
+            }
+        }
+    }
+
+    fun startUpdateDownload(context: Context) {
+        val release = _updateUiState.value.availableRelease ?: return
+        var acquired = false
+        _updateUiState.update { current ->
+            if (current.isDownloading) {
+                acquired = false
+                current
+            } else {
+                acquired = true
+                current.copy(
+                    isDownloading = true,
+                    downloadProgress = 0f,
+                    errorMessage = null
+                )
+            }
+        }
+        if (!acquired) return
+
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            try {
+                var lastReportedProgress = -1f
+                var lastReportTimeMs = 0L
+                val downloadResult = AppUpdateManager.downloadAndVerifyApk(
+                    context = appContext,
+                    release = release,
+                    onProgress = { rawProgress ->
+                        val progress = rawProgress.coerceIn(0f, 1f)
+                        val nowMs = SystemClock.elapsedRealtime()
+                        val shouldEmit = progress >= 1f ||
+                            lastReportedProgress < 0f ||
+                            (progress - lastReportedProgress) >= UPDATE_PROGRESS_MIN_DELTA ||
+                            (nowMs - lastReportTimeMs) >= UPDATE_PROGRESS_MIN_INTERVAL_MS
+                        if (shouldEmit) {
+                            lastReportedProgress = progress
+                            lastReportTimeMs = nowMs
+                            _updateUiState.update { it.copy(downloadProgress = progress) }
+                        }
+                    }
+                )
+                downloadResult.onSuccess { apkFile ->
+                    _updateUiState.update {
+                        it.copy(
+                            isDownloading = false,
+                            downloadProgress = 1f,
+                            downloadedApk = apkFile,
+                            errorMessage = null
+                        )
+                    }
+                    val launchRes = runCatching {
+                        AppUpdateManager.launchInstaller(appContext, apkFile)
+                    }.getOrElse { err ->
+                        _updateUiState.update {
+                            it.copy(errorMessage = "拉起安装器失败：${err.localizedMessage ?: "请重试"}")
+                        }
+                        return@onSuccess
+                    }
+                    if (launchRes == InstallLaunchResult.NEED_UNKNOWN_SOURCES_PERMISSION) {
+                        _updateUiState.update {
+                            it.copy(
+                                errorMessage = "已打开系统授权页，请允许「信标箱」安装未知应用后返回点击「立即安装」"
+                            )
+                        }
+                    }
+                }.onFailure { err ->
+                    _updateUiState.update {
+                        it.copy(
+                            isDownloading = false,
+                            errorMessage = err.localizedMessage ?: "下载更新失败，请重试"
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                _updateUiState.update { it.copy(isDownloading = false) }
+                throw e
+            }
+        }
+    }
+
+    fun installDownloadedUpdate(context: Context) {
+        val apk = _updateUiState.value.downloadedApk ?: return
+        val appContext = context.applicationContext
+        val launchRes = runCatching {
+            AppUpdateManager.launchInstaller(appContext, apk)
+        }.getOrElse { err ->
+            _updateUiState.update {
+                it.copy(errorMessage = "拉起安装器失败：${err.localizedMessage ?: "请重试"}")
+            }
+            return
+        }
+        _updateUiState.update {
+            it.copy(
+                errorMessage = if (launchRes == InstallLaunchResult.NEED_UNKNOWN_SOURCES_PERMISSION) {
+                    "请先在系统设置中开启「允许来自此来源的应用」，返回后再点「立即安装」"
+                } else {
+                    null
+                }
+            )
+        }
+    }
+
+    fun openUpdateDialog() {
+        if (_updateUiState.value.availableRelease != null) {
+            _updateUiState.update { it.copy(showDialog = true) }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        if (_updateUiState.value.isDownloading) return
+        _updateUiState.update { it.copy(showDialog = false) }
+    }
+
+    fun clearUpdateError() {
+        _updateUiState.update { it.copy(errorMessage = null) }
     }
 
     fun onXuexitongLoginSuccess(
@@ -618,31 +1003,53 @@ class SignalBoxViewModel(
 
         val now = LocalDateTime.now()
         val cleanHint = courseHint.trim()
-        return if (xiaoQBatchParser.isLikelyXiaoQOutput(trimmed)) {
-            val batchItems = xiaoQBatchParser.parse(
-                clipboardText = trimmed,
-                referenceTime = now,
-                courseOrGroupHint = cleanHint
-            )
-            ImportPreviewState(
-                mode = ImportPreviewMode.XIAOQ_BATCH,
-                items = batchItems
-            )
-        } else {
-            val single = signalTextParser.parseRawText(
-                rawText = trimmed,
-                source = singleSource,
-                courseOrGroupHint = cleanHint,
-                referenceTime = now
-            )
-            ImportPreviewState(
-                mode = ImportPreviewMode.SINGLE_TEXT,
-                items = listOf(single)
-            )
+        return when {
+            xiaoQBatchParser.isLikelyXiaoQOutput(trimmed) -> {
+                val batchItems = xiaoQBatchParser.parse(
+                    clipboardText = trimmed,
+                    referenceTime = now,
+                    courseOrGroupHint = cleanHint
+                )
+                ImportPreviewState(
+                    mode = ImportPreviewMode.XIAOQ_BATCH,
+                    items = batchItems
+                )
+            }
+
+            qqTxtExportParser.isLikelyQqExport(trimmed) -> {
+                val txtItems = qqTxtExportParser.parse(
+                    text = trimmed,
+                    courseOrGroupHint = cleanHint,
+                    fallbackReferenceTime = now
+                )
+                ImportPreviewState(
+                    mode = ImportPreviewMode.QQ_TXT_BATCH,
+                    items = txtItems
+                )
+            }
+
+            else -> {
+                val single = signalTextParser.parseRawText(
+                    rawText = trimmed,
+                    source = singleSource,
+                    courseOrGroupHint = cleanHint,
+                    referenceTime = now
+                )
+                ImportPreviewState(
+                    mode = ImportPreviewMode.SINGLE_TEXT,
+                    items = listOf(single)
+                )
+            }
         }
     }
 
     companion object {
+        private const val IMPORT_PREVIEW_DEBOUNCE_MS = 150L
+        const val LARGE_IMPORT_THRESHOLD_CHARS = 20_000
+        private const val LARGE_IMPORT_PREVIEW_CHARS = 2_000
+        private const val UPDATE_PROGRESS_MIN_DELTA = 0.01f
+        private const val UPDATE_PROGRESS_MIN_INTERVAL_MS = 100L
+
         fun factory(
             repository: SignalRepository,
             xuexitongCookieStore: XuexitongCookieStore,

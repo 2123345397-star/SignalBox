@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
@@ -118,7 +119,8 @@ fun SignalCard(
                         style = MaterialTheme.typography.labelMedium,
                         color = SignalBoxPalette.InkSecondary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     if (item.courseOrGroup.isNotBlank()) {
                         Text(
@@ -133,8 +135,14 @@ fun SignalCard(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
+                val sourceLabel = if (item.sources.size >= 3) {
+                    val topTwo = item.sources.take(2).joinToString("+") { it.displayName }
+                    "$topTwo 等${item.sources.size}源"
+                } else {
+                    item.sources.joinToString(" + ") { it.displayName }
+                }
                 SourceTagPill(
-                    label = item.sources.joinToString(" + ") { it.displayName },
+                    label = sourceLabel,
                     isMultiSource = item.sources.size > 1
                 )
             }
@@ -402,14 +410,25 @@ private fun SourceTagPill(label: String, isMultiSource: Boolean) {
     } else {
         MaterialTheme.colorScheme.onPrimaryContainer
     }
-    TagPill(text = label, background = bg, foreground = fg)
+    TagPill(
+        text = label,
+        background = bg,
+        foreground = fg,
+        modifier = Modifier.widthIn(max = 132.dp)
+    )
 }
 
 @Composable
-private fun TagPill(text: String, background: Color, foreground: Color) {
+private fun TagPill(
+    text: String,
+    background: Color,
+    foreground: Color,
+    modifier: Modifier = Modifier
+) {
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = background
+        color = background,
+        modifier = modifier
     ) {
         Text(
             text = text,
@@ -418,6 +437,7 @@ private fun TagPill(text: String, background: Color, foreground: Color) {
             color = foreground,
             maxLines = 1,
             softWrap = false,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
         )
     }

@@ -26,10 +26,15 @@ class DedupEngine(
 ) {
 
     private val timeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+    private val redoKeywords = listOf("打回", "退回", "驳回", "重做", "重交", "重新提交", "返工")
+    private val negatedRedoKeywords = listOf(
+        "无需重做", "不用重做", "不必重做", "无需重交", "不用重交", "不必重交", "无需重新提交", "不用重新提交"
+    )
 
     fun evaluate(incoming: SignalItem, existingItems: List<SignalItem>): DedupMatchResult {
-        val candidates = existingItems.filter { it.status == SignalStatus.PENDING }
-        if (candidates.isEmpty()) {
+        val pendingCandidates = existingItems.filter { it.status == SignalStatus.PENDING }
+        val completedCandidates = existingItems.filter { it.status == SignalStatus.COMPLETED }
+        if (pendingCandidates.isEmpty() && completedCandidates.isEmpty()) {
             return DedupMatchResult(
                 decision = DedupDecision.KEEP_SEPARATE,
                 similarity = 0.0,
@@ -37,9 +42,83 @@ class DedupEngine(
             )
         }
 
+        val (bestPending, bestPendingScore) = findBestCandidate(incoming, pendingCandidates)
+        if (bestPending != null && bestPendingScore >= mediumMatchThreshold) {
+            val diffs = detectSubstantiveDiffs(bestPending, incoming)
+
+            if (bestPendingScore >= highMatchThreshold) {
+                return if (diffs.isNotEmpty()) {
+                    DedupMatchResult(
+                        decision = DedupDecision.SUSPECTED_UPDATE,
+                        similarity = bestPendingScore,
+                        matchedExisting = bestPending,
+                        mergedItem = buildUpdatedItem(bestPending, incoming),
+                        diffs = diffs,
+                        reason = "高匹配（${"%.2f".format(bestPendingScore)}），但检测到${diffs.joinToString("、") { it.fieldName }}变化，疑似通知更新"
+                    )
+                } else {
+                    DedupMatchResult(
+                        decision = DedupDecision.AUTO_MERGE,
+                        similarity = bestPendingScore,
+                        matchedExisting = bestPending,
+                        mergedItem = buildMergedItem(bestPending, incoming),
+                        diffs = emptyList(),
+                        reason = "高匹配无冲突（${"%.2f".format(bestPendingScore)}），已自动合并并保留完整正文与多来源标签"
+                    )
+                }
+            }
+
+            return DedupMatchResult(
+                decision = DedupDecision.PENDING_CONFIRM,
+                similarity = bestPendingScore,
+                matchedExisting = bestPending,
+                mergedItem = buildMergedItem(bestPending, incoming),
+                diffs = diffs,
+                reason = "相似度中等（${"%.2f".format(bestPendingScore)}），进入待合并提示由人工确认"
+            )
+        }
+
+        val (bestCompleted, bestCompletedScore) = findBestCandidate(incoming, completedCandidates)
+        if (bestCompleted != null && bestCompletedScore >= highMatchThreshold) {
+            val diffs = detectSubstantiveDiffs(bestCompleted, incoming).toMutableList()
+            if (hasRedoOrReopenCue(incoming)) {
+                diffs.add(FieldDiff("任务状态", "已完成", "打回/需重做"))
+            }
+            return if (diffs.isNotEmpty()) {
+                DedupMatchResult(
+                    decision = DedupDecision.SUSPECTED_UPDATE,
+                    similarity = bestCompletedScore,
+                    matchedExisting = bestCompleted,
+                    mergedItem = buildUpdatedItem(bestCompleted, incoming).copy(status = SignalStatus.PENDING),
+                    diffs = diffs,
+                    reason = "与已完成待办高匹配（${"%.2f".format(bestCompletedScore)}），但检测到${diffs.joinToString("、") { it.fieldName }}变化，疑似延期或打回重做"
+                )
+            } else {
+                DedupMatchResult(
+                    decision = DedupDecision.AUTO_MERGE,
+                    similarity = bestCompletedScore,
+                    matchedExisting = bestCompleted,
+                    mergedItem = buildMergedItem(bestCompleted, incoming).copy(status = SignalStatus.COMPLETED),
+                    diffs = emptyList(),
+                    reason = "与已完成待办高匹配无冲突（${"%.2f".format(bestCompletedScore)}），已合并来源与正文并保持已完成状态"
+                )
+            }
+        }
+
+        val fallbackScore = max(bestPendingScore, bestCompletedScore)
+        return DedupMatchResult(
+            decision = DedupDecision.KEEP_SEPARATE,
+            similarity = fallbackScore,
+            reason = "相似度较低（${"%.2f".format(fallbackScore)}），作为独立待办建卡"
+        )
+    }
+
+    private fun findBestCandidate(
+        incoming: SignalItem,
+        candidates: List<SignalItem>
+    ): Pair<SignalItem?, Double> {
         var bestCandidate: SignalItem? = null
         var bestScore = 0.0
-
         for (existing in candidates) {
             val score = computeSimilarity(existing, incoming)
             if (score > bestScore) {
@@ -47,48 +126,13 @@ class DedupEngine(
                 bestCandidate = existing
             }
         }
+        return bestCandidate to bestScore
+    }
 
-        val matched = bestCandidate
-        if (matched == null || bestScore < mediumMatchThreshold) {
-            return DedupMatchResult(
-                decision = DedupDecision.KEEP_SEPARATE,
-                similarity = bestScore,
-                reason = "相似度较低（${"%.2f".format(bestScore)}），作为独立待办建卡"
-            )
-        }
-
-        val diffs = detectSubstantiveDiffs(matched, incoming)
-
-        if (bestScore >= highMatchThreshold) {
-            return if (diffs.isNotEmpty()) {
-                DedupMatchResult(
-                    decision = DedupDecision.SUSPECTED_UPDATE,
-                    similarity = bestScore,
-                    matchedExisting = matched,
-                    mergedItem = buildUpdatedItem(matched, incoming),
-                    diffs = diffs,
-                    reason = "高匹配（${"%.2f".format(bestScore)}），但检测到${diffs.joinToString("、") { it.fieldName }}变化，疑似通知更新"
-                )
-            } else {
-                DedupMatchResult(
-                    decision = DedupDecision.AUTO_MERGE,
-                    similarity = bestScore,
-                    matchedExisting = matched,
-                    mergedItem = buildMergedItem(matched, incoming),
-                    diffs = emptyList(),
-                    reason = "高匹配无冲突（${"%.2f".format(bestScore)}），已自动合并并保留完整正文与多来源标签"
-                )
-            }
-        }
-
-        return DedupMatchResult(
-            decision = DedupDecision.PENDING_CONFIRM,
-            similarity = bestScore,
-            matchedExisting = matched,
-            mergedItem = buildMergedItem(matched, incoming),
-            diffs = diffs,
-            reason = "相似度中等（${"%.2f".format(bestScore)}），进入待合并提示由人工确认"
-        )
+    private fun hasRedoOrReopenCue(incoming: SignalItem): Boolean {
+        val combined = "${incoming.title} ${incoming.summary} ${incoming.rawContent}"
+        val sanitized = negatedRedoKeywords.fold(combined) { acc, neg -> acc.replace(neg, "") }
+        return redoKeywords.any { sanitized.contains(it) }
     }
 
     internal fun computeSimilarity(a: SignalItem, b: SignalItem): Double {

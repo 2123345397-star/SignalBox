@@ -1,6 +1,8 @@
 package com.signalbox.app
 
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -14,10 +16,17 @@ import com.signalbox.app.service.NotificationLaunchAction
 import com.signalbox.app.ui.SignalBoxViewModel
 import com.signalbox.app.ui.screen.SignalBoxHomeScreen
 import com.signalbox.app.ui.theme.SignalBoxTheme
+import java.util.Locale
+
+sealed interface SharedImportPayload {
+    data class Text(val content: String) : SharedImportPayload
+    data class Image(val uri: Uri) : SharedImportPayload
+}
 
 class MainActivity : ComponentActivity() {
 
     private var pendingNotificationAction by mutableStateOf<NotificationLaunchAction?>(null)
+    private var pendingSharedImport by mutableStateOf<SharedImportPayload?>(null)
 
     private val viewModel: SignalBoxViewModel by lazy {
         val app = application as SignalBoxApp
@@ -38,13 +47,16 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
             pendingNotificationAction = extractAndConsumeLaunchAction(intent)
+            pendingSharedImport = extractAndConsumeSharedPayload(intent)
         }
         setContent {
             SignalBoxTheme {
                 SignalBoxHomeScreen(
                     viewModel = viewModel,
                     pendingNotificationAction = pendingNotificationAction,
-                    onConsumeNotificationAction = { pendingNotificationAction = null }
+                    onConsumeNotificationAction = { pendingNotificationAction = null },
+                    pendingSharedImport = pendingSharedImport,
+                    onConsumeSharedImport = { pendingSharedImport = null }
                 )
             }
         }
@@ -55,6 +67,38 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         extractAndConsumeLaunchAction(intent)?.let { action ->
             pendingNotificationAction = action
+        }
+        extractAndConsumeSharedPayload(intent)?.let { shared ->
+            pendingSharedImport = shared
+        }
+    }
+
+    private fun extractAndConsumeSharedPayload(intent: Intent?): SharedImportPayload? {
+        if (intent?.action != Intent.ACTION_SEND) return null
+        val mime = intent.type.orEmpty().lowercase(Locale.ROOT)
+        return when {
+            mime.startsWith("text/") -> {
+                val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+                intent.removeExtra(Intent.EXTRA_TEXT)
+                text.takeIf { it.isNotBlank() }?.let { SharedImportPayload.Text(it) }
+            }
+
+            mime.startsWith("image/") -> {
+                val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                val uri = streamUri ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+                intent.removeExtra(Intent.EXTRA_STREAM)
+                if (streamUri == null && uri != null) {
+                    intent.clipData = null
+                }
+                uri?.let { SharedImportPayload.Image(it) }
+            }
+
+            else -> null
         }
     }
 

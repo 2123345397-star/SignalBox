@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <!-- Restrained 6-8% radial shading for converging multi-source signal dots (zero white specular ellipse) -->
+    <radialGradient id="dotBlue" cx="40%" cy="34%" r="68%">
+      <stop offset="0%" stop-color="#4D8EF7"/>
+      <stop offset="55%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#2E6DE0"/>
+    </radialGradient>
+    <radialGradient id="dotPurple" cx="40%" cy="34%" r="68%">
+      <stop offset="0%" stop-color="#9A70F8"/>
+      <stop offset="55%" stop-color="#8B5CF6"/>
+      <stop offset="100%" stop-color="#7647E2"/>
+    </radialGradient>
+    <radialGradient id="dotPink" cx="40%" cy="34%" r="68%">
+      <stop offset="0%" stop-color="#F25EA8"/>
+      <stop offset="55%" stop-color="#EC4899"/>
+      <stop offset="100%" stop-color="#D63684"/>
+    </radialGradient>
+
+    <!-- Open ceramic white funnel basin (tucked >=12px inside cobalt hull; only open upper rim >= y=408 exposed) -->
+    <linearGradient id="basinGrad" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#F8FBFF"/>
+      <stop offset="35%" stop-color="#F5F8FC"/>
+      <stop offset="100%" stop-color="#E5EEF9"/>
+    </linearGradient>
+
+    <!-- Matte frosted opaque teal-emerald 248-deg countdown ring inset flush along U-notch rim -->
+    <linearGradient id="ringGrad" x1="15%" y1="15%" x2="85%" y2="85%">
+      <stop offset="0%" stop-color="#24C4B1"/>
+      <stop offset="52%" stop-color="#18B8A2"/>
+      <stop offset="100%" stop-color="#119C88"/>
+    </linearGradient>
+
+    <!-- Embedded deep emerald beacon core (#0E9F7F with restrained 6-8% radial depth, zero white ellipse) -->
+    <radialGradient id="beaconCore" cx="40%" cy="34%" r="68%">
+      <stop offset="0%" stop-color="#14B591"/>
+      <stop offset="52%" stop-color="#0E9F7F"/>
+      <stop offset="100%" stop-color="#0A8A6D"/>
+    </radialGradient>
+
+    <!-- Brand cobalt indigo inbox hull (#3C62E0 0% -> #3154D1 30% -> #2948BD 75% -> #2543AE 100%) -->
+    <linearGradient id="trayFront" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#3C62E0"/>
+      <stop offset="30%" stop-color="#3154D1"/>
+      <stop offset="75%" stop-color="#2948BD"/>
+      <stop offset="100%" stop-color="#2543AE"/>
+    </linearGradient>
+    <linearGradient id="trayTopBevel" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#7EA0FA" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#3154D1" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Hull clip path (x=298..726, y=445..718, bottom corner R=50, cavity C=(512,528) R=148) -->
+    <clipPath id="trayClip">
+      <path d="M 320 445 L 389.51 445 A 148 148 0 1 0 634.49 445 L 704 445 Q 726 445 726 467 L 726 668 A 50 50 0 0 1 676 718 L 348 718 A 50 50 0 0 1 298 668 L 298 467 Q 298 445 320 445 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- 1. TOP CONVERGING MULTI-SOURCE SIGNAL DOTS (V-formation funneling into inbox mouth) -->
+  <g id="signal-dots">
+    <circle cx="386" cy="308" r="36" fill="url(#dotBlue)"/>
+    <circle cx="512" cy="350" r="36" fill="url(#dotPurple)"/>
+    <circle cx="638" cy="308" r="36" fill="url(#dotPink)"/>
+  </g>
+
+  <!-- 2. CERAMIC WHITE FUNNEL BASIN (upper lip y=408, inner mouth x=370..654 -> x=364..660, bottom tucked >=12px inside cobalt hull) -->
+  <g id="ceramic-basin">
+    <path d="M 342 408 L 682 408 Q 702 408 708 428 L 714 468 L 714 662 A 42 42 0 0 1 672 704 L 352 704 A 42 42 0 0 1 310 662 L 310 468 L 316 428 Q 322 408 342 408 Z" fill="url(#basinGrad)" stroke="#9FB7DC" stroke-opacity="0.85" stroke-width="4"/>
+    <path d="M 370 408 L 364 462 M 654 408 L 660 462" fill="none" stroke="#9FB7DC" stroke-opacity="0.65" stroke-width="3.5" stroke-linecap="round"/>
+  </g>
+
+  <!-- 3. INSET 248-DEG MATTE TEAL COUNTDOWN RING (C=(512,528), R_out=148, R_in=112, R_mid=130, stroke=36, flat radial butt caps) -->
+  <g id="countdown-ring">
+    <path d="M 619.77 455.30 A 130 130 0 1 1 404.23 455.30" fill="none" stroke="url(#ringGrad)" stroke-width="36" stroke-linecap="butt"/>
+  </g>
+
+  <!-- 4. EMBEDDED DEEP EMERALD BEACON CORE (C=(512,538), r=44, >=58px clear gap inside ring) -->
+  <g id="beacon-core">
+    <circle cx="512" cy="538" r="44" fill="url(#beaconCore)"/>
+  </g>
+
+  <!-- 5. COBALT INDIGO OPEN-MOUTH INBOX TRAY HULL (x=298..726, y=445..718, R=50 bottom corners, natural 112-deg mouth / 248-deg U-notch) -->
+  <g id="inbox-hull">
+    <path d="M 320 445 L 389.51 445 A 148 148 0 1 0 634.49 445 L 704 445 Q 726 445 726 467 L 726 668 A 50 50 0 0 1 676 718 L 348 718 A 50 50 0 0 1 298 668 L 298 467 Q 298 445 320 445 Z" fill="url(#trayFront)"/>
+    <g clip-path="url(#trayClip)">
+      <path d="M 298 467 Q 298 447 320 447 L 389.51 447 A 150 150 0 1 0 634.49 447 L 704 447 Q 726 447 726 467" fill="none" stroke="url(#trayTopBevel)" stroke-width="4"/>
+    </g>
+  </g>
+</svg>

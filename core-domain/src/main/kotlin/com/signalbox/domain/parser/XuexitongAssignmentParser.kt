@@ -32,35 +32,34 @@ class XuexitongAssignmentParser {
 
     companion object {
         private val htmlTagRegex = Regex("""<[^>]+>""")
+        private val htmlTagTokenRegex = Regex("""<(/?)([A-Za-z][A-Za-z0-9]*)\b([^>]*)>""")
         private val scriptOrStyleRegex = Regex("""<(script|style)\b[^>]*>[\s\S]*?</\1>""", RegexOption.IGNORE_CASE)
         private val whitespaceRegex = Regex("""\s+""")
         private val numericEntityRegex = Regex("""&#(?:x([0-9a-fA-F]+)|(\d+));""")
 
         private val titleTagRegex = Regex("""<title[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE)
-        private val liBlockRegex = Regex("""<li\b[^>]*>[\s\S]*?</li>""", RegexOption.IGNORE_CASE)
-        private val trBlockRegex = Regex("""<tr\b[^>]*>[\s\S]*?</tr>""", RegexOption.IGNORE_CASE)
         private val anchorRegex = Regex("""<a\b([^>]*)>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
 
-        private val courseCardRegex = Regex(
-            """<(li|div)\b[^>]*class\s*=\s*["'][^"']*course[^"']*["'][^>]*>[\s\S]*?</\1>""",
+        private val courseClassAttrRegex = Regex(
+            """class\s*=\s*["'][^"']*course[^"']*["']""",
             RegexOption.IGNORE_CASE
         )
-        private val courseNameElementRegex = Regex(
-            """<(span|a|h3|h4|p)\b[^>]*class\s*=\s*["'][^"']*course-name[^"']*["'][^>]*>([\s\S]*?)</\1>""",
+        private val courseNameClassAttrRegex = Regex(
+            """class\s*=\s*["'][^"']*course-name[^"']*["']""",
             RegexOption.IGNORE_CASE
         )
         private val headingRegex = Regex("""<h[234]\b[^>]*>([\s\S]*?)</h[234]>""", RegexOption.IGNORE_CASE)
 
-        private val workTitleElementRegex = Regex(
-            """<(p|span|h3|h4|div)\b[^>]*class\s*=\s*["'][^"']*(?:overHidden2|work-title|workName|titName|title)[^"']*["'][^>]*>([\s\S]*?)</\1>""",
+        private val workTitleClassAttrRegex = Regex(
+            """class\s*=\s*["'][^"']*(?:overHidden2|work-title|workName|titName|title)[^"']*["']""",
             RegexOption.IGNORE_CASE
         )
-        private val statusElementRegex = Regex(
-            """<(p|span|strong|em|div)\b[^>]*class\s*=\s*["'][^"']*status[^"']*["'][^>]*>([\s\S]*?)</\1>""",
+        private val statusClassAttrRegex = Regex(
+            """class\s*=\s*["'][^"']*status[^"']*["']""",
             RegexOption.IGNORE_CASE
         )
-        private val timeElementRegex = Regex(
-            """<(div|span|p)\b[^>]*class\s*=\s*["'][^"']*(?:time|deadline|endTime|notOver)[^"']*["'][^>]*>([\s\S]*?)</\1>""",
+        private val timeClassAttrRegex = Regex(
+            """class\s*=\s*["'][^"']*(?:time|deadline|endTime|notOver)[^"']*["']""",
             RegexOption.IGNORE_CASE
         )
 
@@ -235,9 +234,14 @@ class XuexitongAssignmentParser {
             }
         }
 
-        // 1. 优先按课程卡片容器解析
-        for (match in courseCardRegex.findAll(cleaned)) {
-            val block = match.value
+        // 1. 优先按课程卡片容器解析（栈深度配对，支持嵌套 <div>/<li>）
+        val courseCardBlocks = extractBalancedTagBlocks(
+            html = cleaned,
+            tagNames = setOf("li", "div"),
+            includeNested = true
+        ) { _, openTag -> courseClassAttrRegex.containsMatchIn(openTag) }
+        for (block in courseCardBlocks) {
+            if (countDistinctCourseIdsInBlock(block) > 1) continue
             val params = extractCourseParamsFromBlock(block)
             val courseId = params["courseid"].orEmpty()
             val clazzId = params["clazzid"].orEmpty()
@@ -303,9 +307,9 @@ class XuexitongAssignmentParser {
 
         for (block in blocks) {
             val workUrl = extractWorkUrl(block, baseUrl)
-            val statusText = extractStatusText(block)
-            val (deadlineText, deadline) = extractDeadline(block, referenceTime)
             val title = extractAssignmentTitle(block)
+            val statusText = extractStatusText(block, title)
+            val (deadlineText, deadline) = extractDeadline(block, referenceTime)
 
             if (title.isBlank()) continue
             // 过滤导航栏/分页等无关块：无状态且无截止时间时，仅保留具备具体作答/详情特征的链接
@@ -415,8 +419,8 @@ class XuexitongAssignmentParser {
     internal fun isUnsubmittedStatus(statusText: String): Boolean {
         val trimmed = statusText.trim()
         if (trimmed.isBlank()) return true
-        if (submittedStatusKeywords.any { trimmed.contains(it) }) return false
         if (unsubmittedStatusKeywords.any { trimmed.contains(it) }) return true
+        if (submittedStatusKeywords.any { trimmed.contains(it) }) return false
         // 含分数或已结束/已过期等非待交状态，默认过滤
         return false
     }
@@ -524,10 +528,15 @@ class XuexitongAssignmentParser {
     }
 
     private fun extractCourseNameFromBlock(block: String): String {
-        courseNameElementRegex.find(block)?.let { match ->
-            val openTag = match.value.substringBefore('>')
+        val courseNameBlocks = extractBalancedTagBlocks(
+            html = block,
+            tagNames = setOf("span", "a", "h3", "h4", "p"),
+            includeNested = true
+        ) { _, openTag -> courseNameClassAttrRegex.containsMatchIn(openTag) }
+        for (elemBlock in courseNameBlocks) {
+            val openTag = elemBlock.substringBefore('>')
             val attrs = parseAttributes(openTag)
-            val candidate = firstNonBlank(attrs["title"], stripHtmlTags(match.groupValues[2]))
+            val candidate = firstNonBlank(attrs["title"], stripHtmlTags(elemBlock))
             if (candidate.isNotBlank()) return decodeHtmlEntities(candidate).replace(whitespaceRegex, " ").trim()
         }
 
@@ -550,9 +559,67 @@ class XuexitongAssignmentParser {
 
     private fun extractAssignmentBlocks(html: String): List<String> {
         val blocks = mutableListOf<String>()
-        liBlockRegex.findAll(html).forEach { blocks.add(it.value) }
-        trBlockRegex.findAll(html).forEach { blocks.add(it.value) }
+        blocks.addAll(extractBalancedTagBlocks(html, setOf("li"), includeNested = false))
+        blocks.addAll(extractBalancedTagBlocks(html, setOf("tr"), includeNested = false))
         return blocks
+    }
+
+    /**
+     * 基于栈深度的配对 HTML 标签块扫描，正确处理嵌套同标签（如嵌套 <div>/<li>）。
+     */
+    private fun extractBalancedTagBlocks(
+        html: String,
+        tagNames: Set<String>,
+        includeNested: Boolean = false,
+        openTagPredicate: (tagName: String, openTag: String) -> Boolean = { _, _ -> true }
+    ): List<String> {
+        val stacks = HashMap<String, ArrayDeque<Pair<Int, Boolean>>>(tagNames.size)
+        val matchedRanges = mutableListOf<IntRange>()
+
+        for (match in htmlTagTokenRegex.findAll(html)) {
+            val isClosing = match.groupValues[1] == "/"
+            val tagName = match.groupValues[2].lowercase()
+            if (tagName !in tagNames) continue
+            val isSelfClosing = !isClosing && match.groupValues[3].trimEnd().endsWith("/")
+            if (isSelfClosing) continue
+
+            val stack = stacks.getOrPut(tagName) { ArrayDeque() }
+            if (!isClosing) {
+                val shouldRecord = (includeNested || stack.none { it.second }) &&
+                    openTagPredicate(tagName, match.value)
+                stack.addLast(match.range.first to shouldRecord)
+            } else if (stack.isNotEmpty()) {
+                val (startIdx, shouldRecord) = stack.removeLast()
+                if (shouldRecord) {
+                    matchedRanges.add(startIdx..match.range.last)
+                }
+            }
+        }
+
+        return matchedRanges
+            .sortedBy { it.first }
+            .map { html.substring(it.first, it.last + 1) }
+    }
+
+    private fun countDistinctCourseIdsInBlock(block: String): Int {
+        val ids = HashSet<String>()
+        for (anchor in anchorRegex.findAll(block)) {
+            val attrs = parseAttributes(anchor.groupValues[1])
+            val href = decodeHtmlEntities(attrs["href"].orEmpty())
+            if (href.isNotBlank()) {
+                val query = parseQueryParams(href)
+                val id = firstNonBlank(query["courseid"], query["courseId"])
+                if (id.isNotBlank()) ids.add(id)
+            }
+        }
+        Regex("""<input\b([^>]+)>""", RegexOption.IGNORE_CASE).findAll(block).forEach { m ->
+            val attrs = parseAttributes(m.groupValues[1])
+            val keyHint = (attrs["name"] ?: attrs["class"] ?: attrs["id"]).orEmpty().lowercase()
+            if (keyHint.contains("courseid")) {
+                attrs["value"]?.trim()?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
+            }
+        }
+        return ids.size
     }
 
     private fun isSpecificWorkDetailUrl(url: String?): Boolean {
@@ -616,10 +683,15 @@ class XuexitongAssignmentParser {
     }
 
     private fun extractAssignmentTitle(block: String): String {
-        workTitleElementRegex.find(block)?.let { match ->
-            val openTag = match.value.substringBefore('>')
+        val titleBlocks = extractBalancedTagBlocks(
+            html = block,
+            tagNames = setOf("p", "span", "h3", "h4", "div"),
+            includeNested = true
+        ) { _, openTag -> workTitleClassAttrRegex.containsMatchIn(openTag) }
+        for (elemBlock in titleBlocks) {
+            val openTag = elemBlock.substringBefore('>')
             val attrs = parseAttributes(openTag)
-            val candidate = firstNonBlank(attrs["title"], stripHtmlTags(match.groupValues[2]))
+            val candidate = firstNonBlank(attrs["title"], stripHtmlTags(elemBlock))
             val decoded = decodeHtmlEntities(candidate).replace(whitespaceRegex, " ").trim()
             if (decoded.isNotBlank() && decoded !in genericActionTexts) return decoded
         }
@@ -646,21 +718,35 @@ class XuexitongAssignmentParser {
         return ""
     }
 
-    private fun extractStatusText(block: String): String {
-        statusElementRegex.find(block)?.let { match ->
-            val text = decodeHtmlEntities(stripHtmlTags(match.groupValues[2])).replace(whitespaceRegex, " ").trim()
+    private fun extractStatusText(block: String, extractedTitle: String = ""): String {
+        val statusBlocks = extractBalancedTagBlocks(
+            html = block,
+            tagNames = setOf("p", "span", "strong", "em", "div"),
+            includeNested = true
+        ) { _, openTag -> statusClassAttrRegex.containsMatchIn(openTag) }
+            .sortedBy { it.length }
+        for (elemBlock in statusBlocks) {
+            val text = decodeHtmlEntities(stripHtmlTags(elemBlock)).replace(whitespaceRegex, " ").trim()
             if (text.isNotBlank()) return text
         }
 
-        val plainText = decodeHtmlEntities(stripHtmlTags(block))
+        val rawPlainText = decodeHtmlEntities(stripHtmlTags(block)).replace(whitespaceRegex, " ").trim()
+        val plainText = if (extractedTitle.isNotBlank()) {
+            rawPlainText.replace(extractedTitle, " ").replace(whitespaceRegex, " ").trim()
+        } else {
+            rawPlainText
+        }
         statusLabelRegex.find(plainText)?.let { match ->
             val text = match.groupValues[1].trim()
             if (text.isNotBlank()) return text
         }
 
-        for (keyword in submittedStatusKeywords + unsubmittedStatusKeywords) {
-            if (plainText.contains(keyword)) return keyword
-        }
+        val matchedUnsubmitted = unsubmittedStatusKeywords.firstOrNull { plainText.contains(it) }
+        if (matchedUnsubmitted != null) return matchedUnsubmitted
+
+        val matchedSubmitted = submittedStatusKeywords.firstOrNull { plainText.contains(it) }
+        if (matchedSubmitted != null) return matchedSubmitted
+
         return ""
     }
 
@@ -689,8 +775,13 @@ class XuexitongAssignmentParser {
         }
 
         // 3. 含 time/deadline class 的元素（跳过“开始时间”）
-        for (match in timeElementRegex.findAll(block)) {
-            val text = decodeHtmlEntities(stripHtmlTags(match.groupValues[2])).replace(whitespaceRegex, " ").trim()
+        val timeBlocks = extractBalancedTagBlocks(
+            html = block,
+            tagNames = setOf("div", "span", "p"),
+            includeNested = true
+        ) { _, openTag -> timeClassAttrRegex.containsMatchIn(openTag) }
+        for (elemBlock in timeBlocks) {
+            val text = decodeHtmlEntities(stripHtmlTags(elemBlock)).replace(whitespaceRegex, " ").trim()
             if (text.isBlank() || text.contains("开始时间") || text.contains("发布时间")) continue
             val parsed = parseDeadline(text, referenceTime)
             if (parsed != null) return text to parsed
