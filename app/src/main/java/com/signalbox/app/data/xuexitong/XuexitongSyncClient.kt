@@ -129,55 +129,19 @@ class XuexitongSyncClient(
         }
     }
 
-    suspend fun loadCourses(cookieHeader: String): Result<List<XuexitongCourse>> = withContext(Dispatchers.IO) {
-        if (!XuexitongCookieStore.hasAuthCookies(cookieHeader)) {
-            return@withContext Result.failure(IllegalStateException("学习通登录凭证无效，请重新登录"))
-        }
-        when (val outcome = fetchCourses(cookieHeader)) {
-            is CourseFetchOutcome.Loaded -> Result.success(outcome.courses)
-            is CourseFetchOutcome.SessionExpired -> Result.failure(IllegalStateException(outcome.message))
-            is CourseFetchOutcome.NetworkError -> Result.failure(IllegalStateException(outcome.message))
-        }
-    }
-
-    suspend fun loadCourseAssignments(
-        course: XuexitongCourse,
-        cookieHeader: String,
-        referenceTime: LocalDateTime = LocalDateTime.now()
-    ): Result<List<XuexitongRawAssignment>> = withContext(Dispatchers.IO) {
-        if (!XuexitongCookieStore.hasAuthCookies(cookieHeader)) {
-            return@withContext Result.failure(IllegalStateException("学习通登录凭证无效，请重新登录"))
-        }
-        when (val outcome = fetchCourseAssignments(course, cookieHeader, referenceTime)) {
-            is AssignmentFetchOutcome.Loaded -> Result.success(outcome.assignments)
-            is AssignmentFetchOutcome.SessionExpired -> Result.failure(IllegalStateException(outcome.message))
-            is AssignmentFetchOutcome.NetworkError -> Result.failure(IllegalStateException(outcome.message))
-        }
-    }
-
-    fun buildCourseWorkListUrl(course: XuexitongCourse): String = buildString {
-        append("https://mooc1.chaoxing.com/mooc2/work/list?courseId=")
-        append(encodeParam(course.courseId))
-        append("&classId=").append(encodeParam(course.clazzId))
-        if (course.cpi.isNotBlank()) append("&cpi=").append(encodeParam(course.cpi))
-        append("&ut=s")
-        if (course.enc.isNotBlank()) append("&enc=").append(encodeParam(course.enc))
-    }
-
-    fun buildClassicWorkListUrl(course: XuexitongCourse): String = buildString {
-        append("https://mooc1.chaoxing.com/work/getAllWork?courseId=")
-        append(encodeParam(course.courseId))
-        append("&classId=").append(encodeParam(course.clazzId))
-        if (course.cpi.isNotBlank()) append("&cpi=").append(encodeParam(course.cpi))
-        append("&ut=s")
-    }
-
     private fun fetchCourseAssignments(
         course: XuexitongCourse,
         cookieHeader: String,
         referenceTime: LocalDateTime
     ): AssignmentFetchOutcome {
-        val mooc2Url = buildCourseWorkListUrl(course)
+        val mooc2Url = buildString {
+            append("https://mooc1.chaoxing.com/mooc2/work/list?courseId=")
+            append(encodeParam(course.courseId))
+            append("&classId=").append(encodeParam(course.clazzId))
+            if (course.cpi.isNotBlank()) append("&cpi=").append(encodeParam(course.cpi))
+            append("&ut=s")
+            if (course.enc.isNotBlank()) append("&enc=").append(encodeParam(course.enc))
+        }
 
         val primary = fetchChaoxingText(mooc2Url, cookieHeader)
         when (primary) {
