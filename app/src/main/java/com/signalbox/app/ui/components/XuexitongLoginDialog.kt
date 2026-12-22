@@ -72,11 +72,11 @@ private const val XUEXITONG_OFFICIAL_HOME_URL = "https://i.chaoxing.com/base"
 private const val XUEXITONG_MOBILE_UA =
     "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
-private const val FAST_MAX_BATCH_CHARS = 5_500
-private const val FAST_MAX_QUESTIONS_PER_BATCH = 12
+private const val FAST_MAX_BATCH_CHARS = 6_500
+private const val FAST_MAX_QUESTIONS_PER_BATCH = 13
 private const val DETAIL_MAX_BATCH_CHARS = 3_000
 private const val DETAIL_MAX_QUESTIONS_PER_BATCH = 5
-private const val MAX_CONCURRENT_BATCHES = 3
+private const val MAX_CONCURRENT_BATCHES = 4
 
 private const val JS_PAGE_GUARD_PROBE = """
 (function() {
@@ -238,6 +238,8 @@ fun XuexitongLoginDialog(
     var hintTick by remember { mutableIntStateOf(0) }
 
     var showStudySheet by remember { mutableStateOf(false) }
+    var showAnswerStrip by remember { mutableStateOf(false) }
+    var answerStripPage by remember { mutableIntStateOf(0) }
     var openSheetOnHistory by remember { mutableStateOf(false) }
     var questionDraft by remember { mutableStateOf("") }
     var extractedBlocks by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -287,6 +289,7 @@ fun XuexitongLoginDialog(
             isExplaining = false
             explainingProgress = null
             detectedQuestionCount = 0
+            showAnswerStrip = false
             showStudySheet = false
             if (browseMode && studyAssistantSettings.enabled) {
                 statusNotice = "当前为考试页，小信箱悬浮球已自动隐藏"
@@ -364,10 +367,11 @@ fun XuexitongLoginDialog(
 
         val reqId = ++explainRequestId
         isExplaining = true
+        answerStripPage = 0
         explainingProgress = if (batches.size > 1) {
-            "并发加速中 0/${batches.size} 批（共 ${sourceBlocks.size} 题）…"
+            "并发加速 0/${batches.size}批 (${sourceBlocks.size}题)"
         } else {
-            if (useFastMode) "极速作答中…" else "正在分析…"
+            if (useFastMode) "极速识题中…" else "正在分析…"
         }
         explainError = null
         explanationText = null
@@ -450,7 +454,7 @@ fun XuexitongLoginDialog(
         }
     }
 
-    fun extractPageAndExplain(autoExplain: Boolean = true) {
+    fun extractPageAndExplain(autoExplain: Boolean = true, morphToStrip: Boolean = false) {
         val webView = webViewRef ?: return
         if (isDisposed.get()) return
         if (!StudyPageGuard.isStudyAssistantAllowed(currentUrl, currentTitle, currentSnippet)) {
@@ -464,6 +468,12 @@ fun XuexitongLoginDialog(
         explainError = null
         explanationText = null
         explanationMeta = null
+        answerStripPage = 0
+        if (morphToStrip && autoExplain) {
+            showStudySheet = false
+            showAnswerStrip = true
+            explainingProgress = "正在抓取当前页题目…"
+        }
         webView.evaluateJavascript(JS_EXTRACT_PAGE_QUESTIONS) { raw ->
             if (isDisposed.get()) return@evaluateJavascript
             val parsedObj = runCatching { JSONObject(decodeJsString(raw)) }.getOrNull()
@@ -497,18 +507,15 @@ fun XuexitongLoginDialog(
                 detectedQuestionCount = cleanedBlocks.size
             }
             questionDraft = joined
-            showStudySheet = true
+            if (!(morphToStrip && autoExplain)) {
+                showStudySheet = true
+            }
             if (autoExplain) {
                 if (joined.length >= 4) {
-                    val hintMsg = if (cleanedBlocks.size >= 2) {
-                        "已抓取当前页 ${cleanedBlocks.size} 题，正在分批解析…"
-                    } else {
-                        "已读取当前页内容，正在解析…"
-                    }
-                    showHint(hintMsg)
                     requestExplain(joined, blocksOverride = cleanedBlocks)
                 } else {
-                    explainError = "未识别到当前页文字，请划选或点「粘贴题目」"
+                    explainingProgress = null
+                    explainError = "未识别到题目文字"
                 }
             }
         }
@@ -581,6 +588,7 @@ fun XuexitongLoginDialog(
 
     LaunchedEffect(showFloatingWidget) {
         if (!showFloatingWidget && !openSheetOnHistory) {
+            showAnswerStrip = false
             showStudySheet = false
         }
     }
@@ -813,21 +821,48 @@ fun XuexitongLoginDialog(
                         )
 
                         if (showFloatingWidget) {
-                            StudyMailboxFloatingWidget(
-                                settings = studyAssistantSettings,
-                                mode = floatingMode,
-                                maxWidthPx = maxWidthPx,
-                                maxHeightPx = maxHeightPx,
-                                onModeChange = { floatingMode = it },
-                                onOpenExtractSheet = { extractPageAndExplain(autoExplain = true) },
-                                onOpenPasteSheet = { openPasteSheet() },
-                                onOpenHistorySheet = {
-                                    openSheetOnHistory = true
-                                    showStudySheet = true
-                                },
-                                onOpenSettings = onOpenStudySettings,
-                                onFeedback = ::showHint
-                            )
+                            if (showAnswerStrip) {
+                                val compactAnswers = remember(explanationText) {
+                                    explanationText?.let { StudySolutionParser.parseCompactAnswers(it) }.orEmpty()
+                                }
+                                StudyAnswerStripBar(
+                                    answers = compactAnswers,
+                                    fallbackText = explanationText,
+                                    isExplaining = isExplaining || explainingProgress != null,
+                                    progressLabel = explainingProgress,
+                                    errorMessage = explainError,
+                                    maxWidthPx = maxWidthPx,
+                                    maxHeightPx = maxHeightPx,
+                                    page = answerStripPage,
+                                    onPageChange = { answerStripPage = it },
+                                    onOpenDetail = {
+                                        openSheetOnHistory = false
+                                        showStudySheet = true
+                                    },
+                                    onRetry = { extractPageAndExplain(autoExplain = true, morphToStrip = true) },
+                                    onCollapse = {
+                                        showAnswerStrip = false
+                                    }
+                                )
+                            } else {
+                                StudyMailboxFloatingWidget(
+                                    settings = studyAssistantSettings,
+                                    mode = floatingMode,
+                                    maxWidthPx = maxWidthPx,
+                                    maxHeightPx = maxHeightPx,
+                                    onModeChange = { floatingMode = it },
+                                    onOpenExtractSheet = {
+                                        extractPageAndExplain(autoExplain = true, morphToStrip = fastAnswerMode)
+                                    },
+                                    onOpenPasteSheet = { openPasteSheet() },
+                                    onOpenHistorySheet = {
+                                        openSheetOnHistory = true
+                                        showStudySheet = true
+                                    },
+                                    onOpenSettings = onOpenStudySettings,
+                                    onFeedback = ::showHint
+                                )
+                            }
                         }
 
                         FloatingHintBanner(

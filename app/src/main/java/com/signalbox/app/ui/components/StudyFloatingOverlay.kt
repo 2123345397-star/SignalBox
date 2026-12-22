@@ -12,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -415,6 +416,243 @@ private fun ToolbarActionText(
             fontWeight = FontWeight.Medium,
             color = color
         )
+    }
+}
+
+@Composable
+fun StudyAnswerStripBar(
+    answers: List<Pair<String, String>>,
+    fallbackText: String?,
+    isExplaining: Boolean,
+    progressLabel: String?,
+    errorMessage: String?,
+    maxWidthPx: Float,
+    maxHeightPx: Float,
+    page: Int,
+    onPageChange: (Int) -> Unit,
+    onOpenDetail: () -> Unit,
+    onRetry: () -> Unit,
+    onCollapse: () -> Unit,
+    pageSize: Int = 8
+) {
+    val isDark = isSystemInDarkTheme()
+    val density = LocalDensity.current
+    val marginPx = with(density) { 10.dp.toPx() }
+    val barHeightPx = with(density) { 54.dp.toPx() }
+    val bottomSafePx = with(density) { 20.dp.toPx() }
+    var barY by remember(maxHeightPx) {
+        mutableFloatStateOf(
+            (maxHeightPx * 0.10f).coerceIn(marginPx, (maxHeightPx - barHeightPx - bottomSafePx).coerceAtLeast(marginPx))
+        )
+    }
+
+    val totalPages = if (answers.isEmpty()) 1 else ((answers.size - 1) / pageSize) + 1
+    val safePage = page.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+    val pageItems = if (answers.isNotEmpty()) {
+        val from = safePage * pageSize
+        val to = (from + pageSize).coerceAtMost(answers.size)
+        answers.subList(from, to)
+    } else {
+        emptyList()
+    }
+
+    val glassBg = (if (isDark) Color(0xFF1A202C) else Color(0xFFFCFDFF)).copy(alpha = 0.94f)
+    val borderCol = (if (isDark) Color.White else Color(0xFF3154D1)).copy(alpha = if (isDark) 0.22f else 0.20f)
+    val accent = if (isDark) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
+    val numColor = if (isDark) Color(0xFFCBD5E1) else Color(0xFF475569)
+    val chipBg = if (isDark) Color(0xFF273244) else Color(0xFFEAF1FF)
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = glassBg,
+        border = BorderStroke(1.dp, borderCol),
+        shadowElevation = 10.dp,
+        modifier = Modifier
+            .offset { IntOffset(marginPx.roundToInt(), barY.roundToInt()) }
+            .width(with(density) { (maxWidthPx - marginPx * 2f).coerceAtLeast(220f).toDp() })
+            .height(54.dp)
+            .pointerInput(maxHeightPx) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    barY = (barY + dragAmount.y).coerceIn(
+                        marginPx,
+                        (maxHeightPx - barHeightPx - bottomSafePx).coerceAtLeast(marginPx)
+                    )
+                }
+            }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Left mailbox button -> opens full sheet (history / detailed explanation / copy)
+            Surface(
+                onClick = onOpenDetail,
+                shape = CircleShape,
+                color = chipBg,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_launcher_monochrome),
+                        contentDescription = "查看解析与历史",
+                        tint = accent,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+
+            // Middle: compact question number + answer chips (ONLY number & answer)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                when {
+                    pageItems.isNotEmpty() -> {
+                        pageItems.forEach { (num, ans) ->
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = chipBg
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = num,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = numColor,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    Text(
+                                        text = ans,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                                        color = accent,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                        if (isExplaining) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = accent
+                            )
+                        }
+                    }
+
+                    isExplaining -> {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = accent
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = progressLabel ?: "极速识题中…",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    !errorMessage.isNullOrBlank() -> {
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        TextButton(onClick = onRetry) {
+                            Text("重试", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+
+                    !fallbackText.isNullOrBlank() -> {
+                        Text(
+                            text = fallbackText.lines().firstOrNull().orEmpty(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    else -> {
+                        Text(
+                            text = "点小信箱图标看详情",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = numColor,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            // Right: pagination button (prev / next page) + collapse to ball
+            if (totalPages > 1) {
+                if (safePage > 0) {
+                    Surface(
+                        onClick = { onPageChange(safePage - 1) },
+                        shape = RoundedCornerShape(8.dp),
+                        color = chipBg
+                    ) {
+                        Text(
+                            text = "‹",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = accent,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                Surface(
+                    onClick = { onPageChange(if (safePage < totalPages - 1) safePage + 1 else 0) },
+                    shape = RoundedCornerShape(8.dp),
+                    color = accent
+                ) {
+                    Text(
+                        text = if (safePage < totalPages - 1) "下页 ${safePage + 1}/$totalPages" else "回首页",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            Surface(
+                onClick = onCollapse,
+                shape = CircleShape,
+                color = (if (isDark) Color.White else Color.Black).copy(alpha = 0.07f),
+                modifier = Modifier.size(28.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "×",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = numColor,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
     }
 }
 
