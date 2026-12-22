@@ -62,6 +62,13 @@ class SignalTextParser(
         val submission = extractSubmissionInfo(trimmed)
         val type = inferSignalType(trimmed)
 
+        val summary = buildSmartSummary(
+            title = title,
+            deadlineText = parsedDeadline?.matchedText,
+            submission = submission,
+            cleanedRaw = trimmed
+        )
+
         return SignalItem(
             id = id,
             title = title,
@@ -74,7 +81,7 @@ class SignalTextParser(
             deadline = parsedDeadline?.dateTime,
             deadlineText = parsedDeadline?.matchedText,
             rawContent = trimmed,
-            summary = trimmed.replace('\n', ' ').take(100),
+            summary = summary,
             submissionInfo = submission,
             fingerprint = TextNormalizer.buildFingerprint(normalizedTitle, normalizedCourse, parsedDeadline?.dateTime),
             createdAt = referenceTime,
@@ -125,6 +132,29 @@ class SignalTextParser(
 
         return cleaned.ifBlank {
             if (course.isNotBlank()) "${course}新通知" else text.take(24)
+        }
+    }
+
+    private fun buildSmartSummary(
+        title: String,
+        deadlineText: String?,
+        submission: SubmissionInfo,
+        cleanedRaw: String
+    ): String {
+        val parts = buildList {
+            if (title.isNotBlank()) add("要做：$title")
+            deadlineText?.takeIf { it.isNotBlank() }?.let { add("截止：$it") }
+            val methodPart = listOfNotNull(
+                submission.method?.takeIf { it.isNotBlank() },
+                submission.target?.takeIf { it.isNotBlank() }
+            ).joinToString(" · ")
+            if (methodPart.isNotBlank()) add("方式：$methodPart")
+            submission.namingTemplate?.takeIf { it.isNotBlank() }?.let { add("命名：$it") }
+        }
+        return if (parts.size >= 2) {
+            parts.joinToString("｜")
+        } else {
+            cleanedRaw.replace('\n', ' ').take(100)
         }
     }
 

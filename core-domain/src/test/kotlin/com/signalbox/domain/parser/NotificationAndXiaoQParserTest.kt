@@ -177,6 +177,10 @@ class NotificationAndXiaoQParserTest {
         assertEquals("", parsedFriend!!.courseOrGroup)
         assertFalse(parsedFriend.title.contains("张三"))
         assertTrue(parsedFriend.title.contains("实验报告"))
+        assertTrue(parsedFriend.summary.contains("要做："))
+        assertTrue(parsedFriend.summary.contains("截止："))
+        assertTrue(parsedFriend.summary.contains("方式：学习通"))
+        assertFalse(parsedFriend.summary.contains("张三"))
 
         val groupNotice = NotificationPayload(
             packageName = "com.tencent.mobileqq",
