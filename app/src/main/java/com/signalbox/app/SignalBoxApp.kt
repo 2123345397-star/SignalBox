@@ -3,7 +3,9 @@ package com.signalbox.app
 import android.app.Application
 import com.signalbox.app.data.local.AssignmentNamingStore
 import com.signalbox.app.data.local.SignalBoxDatabase
+import com.signalbox.app.data.local.StudyAssistantStore
 import com.signalbox.app.data.repository.SignalRepository
+import com.signalbox.app.data.study.StudyAssistantClient
 import com.signalbox.app.data.xuexitong.XuexitongCookieStore
 import com.signalbox.app.data.xuexitong.XuexitongSyncClient
 import com.signalbox.app.data.xuexitong.XuexitongSyncWorker
@@ -50,6 +52,14 @@ class SignalBoxApp : Application() {
 
     val assignmentNamingStore: AssignmentNamingStore by lazy {
         AssignmentNamingStore(applicationContext)
+    }
+
+    val studyAssistantStore: StudyAssistantStore by lazy {
+        StudyAssistantStore(applicationContext)
+    }
+
+    val studyAssistantClient: StudyAssistantClient by lazy {
+        StudyAssistantClient()
     }
 
     override fun onCreate() {

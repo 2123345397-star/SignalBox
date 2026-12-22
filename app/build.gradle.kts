@@ -33,6 +33,7 @@ android {
 
         buildConfigField("String", "UPDATE_BASE_URL", "\"http://47.114.104.30/signalbox/\"")
         buildConfigField("String", "UPDATE_ALLOWED_HOST", "\"47.114.104.30\"")
+        buildConfigField("String", "STUDY_PROXY_URL", "\"http://47.114.104.30/signalbox-ai/explain\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -62,12 +62,14 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.signalbox.app.BuildConfig
 import com.signalbox.app.SharedImportPayload
+import com.signalbox.app.SignalBoxApp
 import com.signalbox.app.data.local.AssignmentNamingProfile
 import com.signalbox.app.service.NotificationAlertHelper
 import com.signalbox.app.service.NotificationLaunchAction
 import com.signalbox.app.ui.SignalBoxViewModel
 import com.signalbox.app.ui.SourceFilter
 import com.signalbox.app.ui.components.AppUpdateDialog
+import com.signalbox.app.ui.components.StudyAssistantSettingsDialog
 import com.signalbox.app.update.AppUpdateManager
 import com.signalbox.app.update.InstallLaunchResult
 import com.signalbox.app.util.LocalImportMediaHelper
@@ -125,10 +127,14 @@ fun SignalBoxHomeScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val updateUiState by viewModel.updateUiState.collectAsState()
+    val app = context.applicationContext as SignalBoxApp
+    val studyAssistantSettings by app.studyAssistantStore.settingsState.collectAsState()
 
     var showImportSheet by remember { mutableStateOf(false) }
     var showQuickAddDialog by remember { mutableStateOf(false) }
     var showXuexitongLoginDialog by remember { mutableStateOf(false) }
+    var xuexitongBrowseMode by remember { mutableStateOf(false) }
+    var showStudyAssistantSettingsDialog by remember { mutableStateOf(false) }
     var showSuspectedUpdateDialog by remember { mutableStateOf(false) }
     var showPendingMergeSheet by remember { mutableStateOf(false) }
     var showNotificationSetupDialog by remember { mutableStateOf(false) }
@@ -356,7 +362,14 @@ fun SignalBoxHomeScreen(
                     activeConflictCount = metrics.activeConflictCount,
                     suspectedUpdateCount = uiState.suspectedUpdates.size,
                     pendingMergeCount = uiState.pendingConfirms.size,
-                    onLoginClick = { showXuexitongLoginDialog = true },
+                    onLoginClick = {
+                        xuexitongBrowseMode = false
+                        showXuexitongLoginDialog = true
+                    },
+                    onBrowseClick = {
+                        xuexitongBrowseMode = true
+                        showXuexitongLoginDialog = true
+                    },
                     onSyncNowClick = {
                         viewModel.syncXuexitongNow { summary ->
                             when {
@@ -522,6 +535,61 @@ fun SignalBoxHomeScreen(
                 }
             }
 
+            item(key = "study-assistant-entry") {
+                BentoCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showStudyAssistantSettingsDialog = true }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "学习通解析助手（glm-4-flash）",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SignalBoxPalette.InkPrimary
+                            )
+                            Text(
+                                text = if (studyAssistantSettings.isReady) {
+                                    "已启用 · 仅普通作业/复习页可用，考试页自动隐藏"
+                                } else {
+                                    "已关闭 · 当前仅保留纯本地待办信标功能"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SignalBoxPalette.InkMuted
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (studyAssistantSettings.isReady) {
+                                SignalBoxPalette.StatusConnectedSoft
+                            } else {
+                                SignalBoxPalette.CardMutedSurface
+                            }
+                        ) {
+                            Text(
+                                text = if (studyAssistantSettings.isReady) "已开启" else "设置",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (studyAssistantSettings.isReady) {
+                                    SignalBoxPalette.StatusConnected
+                                } else {
+                                    SignalBoxPalette.InkSecondary
+                                },
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             item(key = "app-update-footer") {
                 BentoCard(
                     modifier = Modifier
@@ -683,7 +751,11 @@ fun SignalBoxHomeScreen(
 
     if (showXuexitongLoginDialog) {
         XuexitongLoginDialog(
-            clearExistingCookies = uiState.isXuexitongConnected,
+            clearExistingCookies = !xuexitongBrowseMode && uiState.isXuexitongConnected,
+            browseMode = xuexitongBrowseMode,
+            studyAssistantSettings = studyAssistantSettings,
+            studyAssistantClient = app.studyAssistantClient,
+            onOpenStudySettings = { showStudyAssistantSettingsDialog = true },
             onLoginSuccess = { cookieHeader ->
                 showXuexitongLoginDialog = false
                 viewModel.onXuexitongLoginSuccess(cookieHeader) { summary ->
@@ -694,6 +766,22 @@ fun SignalBoxHomeScreen(
                 }
             },
             onDismiss = { showXuexitongLoginDialog = false }
+        )
+    }
+
+    if (showStudyAssistantSettingsDialog) {
+        StudyAssistantSettingsDialog(
+            settings = studyAssistantSettings,
+            onSave = { enabled, token ->
+                val ok = app.studyAssistantStore.saveSettings(enabled, token)
+                if (ok) {
+                    viewModel.showFeedback(
+                        if (enabled) "已开启学习通单题解析助手（考试页自动隐藏）" else "已关闭学习解析助手，仅保留待办信标功能"
+                    )
+                }
+                ok
+            },
+            onDismiss = { showStudyAssistantSettingsDialog = false }
         )
     }
 
@@ -774,6 +862,7 @@ private fun BentoDashboardGrid(
     suspectedUpdateCount: Int,
     pendingMergeCount: Int,
     onLoginClick: () -> Unit,
+    onBrowseClick: () -> Unit,
     onSyncNowClick: () -> Unit,
     onDisconnectClick: () -> Unit,
     onUrgencyCardClick: () -> Unit,
@@ -912,6 +1001,29 @@ private fun BentoDashboardGrid(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
+                                text = "浏览",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isSyncingXuexitong) {
+                                    SignalBoxPalette.InkMuted.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(
+                                        enabled = !isSyncingXuexitong,
+                                        role = Role.Button,
+                                        onClick = onBrowseClick
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                            Text(
+                                text = "·",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = SignalBoxPalette.CardBorder
+                            )
+                            Text(
                                 text = "重登",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Medium,
@@ -927,7 +1039,7 @@ private fun BentoDashboardGrid(
                                         role = Role.Button,
                                         onClick = onLoginClick
                                     )
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                             Text(
                                 text = "·",
