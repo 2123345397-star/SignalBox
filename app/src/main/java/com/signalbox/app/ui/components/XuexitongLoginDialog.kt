@@ -66,45 +66,6 @@ private const val XUEXITONG_OFFICIAL_HOME_URL = "https://i.chaoxing.com/base"
 private const val XUEXITONG_MOBILE_UA =
     "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
-// Toggleable pure-layout CSS for adapting official Chaoxing pages (including PC sidebars/iframes) to phone screen.
-private const val JS_APPLY_MOBILE_FIT = """
-(function() {
-  try {
-    var head = document.head || document.documentElement;
-    var vp = document.querySelector('meta[name="viewport"]');
-    if (!vp) {
-      vp = document.createElement('meta');
-      vp.name = 'viewport';
-      head.appendChild(vp);
-    }
-    vp.content = 'width=device-width, initial-scale=1.0, maximum-scale=4.0, user-scalable=yes';
-    if (!document.getElementById('sb-mobile-fit')) {
-      var st = document.createElement('style');
-      st.id = 'sb-mobile-fit';
-      st.textContent =
-        'html,body{max-width:100vw!important;overflow-x:hidden!important;-webkit-text-size-adjust:100%!important;}' +
-        'img,video,svg{max-width:100%!important;height:auto!important;}' +
-        'table{max-width:100%!important;display:block!important;overflow-x:auto!important;}' +
-        'iframe{max-width:100%!important;}' +
-        '.leftSide,.left-nav,.nav_side,.sidebar,.sideNav{width:auto!important;max-width:100%!important;position:static!important;float:none!important;}' +
-        '.main,.rightSide,.content,.wrapper,.center,.boxscroll,.workList,.questionLi,.TiMu,.mark_table{max-width:100%!important;min-width:0!important;width:auto!important;margin-left:0!important;padding-left:8px!important;padding-right:8px!important;box-sizing:border-box!important;}';
-      head.appendChild(st);
-    }
-  } catch (e) {}
-})();
-"""
-
-private const val JS_REMOVE_MOBILE_FIT = """
-(function() {
-  try {
-    var el = document.getElementById('sb-mobile-fit');
-    if (el && el.parentNode) el.parentNode.removeChild(el);
-    var vp = document.querySelector('meta[name="viewport"]');
-    if (vp) vp.content = 'width=1200, initial-scale=0.35, maximum-scale=4.0, user-scalable=yes';
-  } catch (e) {}
-})();
-"""
-
 private const val JS_PAGE_GUARD_PROBE = """
 (function() {
   var title = document.title || '';
@@ -207,6 +168,7 @@ private const val JS_EXTRACT_PAGE_QUESTIONS = """
 fun XuexitongLoginDialog(
     clearExistingCookies: Boolean = false,
     browseMode: Boolean = false,
+    initialBrowseUrl: String? = null,
     studyAssistantSettings: StudyAssistantSettings = StudyAssistantSettings(),
     studyAssistantClient: StudyAssistantClient? = null,
     onOpenStudySettings: () -> Unit = {},
@@ -221,11 +183,13 @@ fun XuexitongLoginDialog(
     val isDisposed = remember { AtomicBoolean(false) }
     val scope = rememberCoroutineScope()
 
-    val startUrl = if (browseMode) XUEXITONG_OFFICIAL_HOME_URL else XUEXITONG_LOGIN_URL
+    val safeBrowseStartUrl = initialBrowseUrl
+        ?.takeIf { XuexitongSyncClient.isAllowedChaoxingHttpsUrl(it) }
+        ?: XUEXITONG_OFFICIAL_HOME_URL
+    val startUrl = if (browseMode) safeBrowseStartUrl else XUEXITONG_LOGIN_URL
     var isLoading by remember { mutableStateOf(true) }
     var webErrorMessage by remember { mutableStateOf<String?>(null) }
-    var mobileFitEnabled by remember { mutableStateOf(false) }
-    var currentUrl by remember(browseMode) { mutableStateOf(startUrl) }
+    var currentUrl by remember(browseMode, startUrl) { mutableStateOf(startUrl) }
     var currentTitle by remember { mutableStateOf("") }
     var currentSnippet by remember { mutableStateOf("") }
     var canGoBack by remember { mutableStateOf(false) }
@@ -274,14 +238,6 @@ fun XuexitongLoginDialog(
             }
             cm.flush()
         }
-    }
-
-    fun applyLayoutMode(view: WebView?, fitPhone: Boolean) {
-        if (view == null) return
-        view.evaluateJavascript(
-            if (fitPhone) JS_APPLY_MOBILE_FIT else JS_REMOVE_MOBILE_FIT,
-            null
-        )
     }
 
     fun applyPageGuard(url: String?, title: String?, snippet: String?) {
@@ -486,12 +442,7 @@ fun XuexitongLoginDialog(
                             )
                         },
                         navigationIcon = {
-                            Row {
-                                TextButton(onClick = onDismiss) { Text("关闭") }
-                                if (browseMode && canGoBack) {
-                                    TextButton(onClick = { webViewRef?.goBack() }) { Text("返回") }
-                                }
-                            }
+                            TextButton(onClick = onDismiss) { Text("关闭") }
                         },
                         actions = {
                             if (browseMode) {
@@ -532,42 +483,22 @@ fun XuexitongLoginDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 8.dp, vertical = 2.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    TextButton(
-                                        onClick = {
-                                            mobileFitEnabled = !mobileFitEnabled
-                                            applyLayoutMode(webViewRef, mobileFitEnabled)
-                                            showHint(if (mobileFitEnabled) "已开启手机重排适配" else "已切回官方原比例（可双指缩放）")
-                                        }
-                                    ) {
-                                        Text(
-                                            text = if (mobileFitEnabled) "原比例" else "手机适配",
-                                            style = MaterialTheme.typography.labelMedium
-                                        )
+                                TextButton(
+                                    enabled = canGoBack,
+                                    onClick = {
+                                        webErrorMessage = null
+                                        webViewRef?.goBack()
                                     }
-                                    TextButton(
-                                        onClick = {
-                                            syncStoredCookiesIntoWebView()
-                                            webErrorMessage = null
-                                            webViewRef?.loadUrl(XUEXITONG_OFFICIAL_HOME_URL)
-                                        }
-                                    ) { Text("主页", style = MaterialTheme.typography.labelMedium) }
-                                    TextButton(
-                                        onClick = {
-                                            webErrorMessage = null
-                                            webViewRef?.reload()
-                                        }
-                                    ) { Text("刷新", style = MaterialTheme.typography.labelMedium) }
-                                }
-                                Text(
-                                    text = "官方学习通",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(end = 8.dp)
-                                )
+                                ) { Text("返回", style = MaterialTheme.typography.labelMedium) }
+                                TextButton(
+                                    onClick = {
+                                        webErrorMessage = null
+                                        webViewRef?.reload()
+                                    }
+                                ) { Text("刷新", style = MaterialTheme.typography.labelMedium) }
                             }
                         }
                     } else {
@@ -659,9 +590,6 @@ fun XuexitongLoginDialog(
                                         isLoading = false
                                         if (!url.isNullOrBlank()) currentUrl = url
                                         canGoBack = view?.canGoBack() == true
-                                        if (mobileFitEnabled) {
-                                            applyLayoutMode(view, fitPhone = true)
-                                        }
                                         probePageGuard(view, url)
                                         if (!browseMode) {
                                             tryCompleteLogin(url, allowOnLoginPage = false)

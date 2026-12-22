@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.signalbox.app.data.xuexitong.XuexitongSyncClient
 import com.signalbox.app.ui.theme.SignalBoxPalette
 import com.signalbox.domain.model.SignalItem
 import com.signalbox.domain.model.SignalStatus
@@ -57,6 +59,21 @@ fun formatSignalDeadline(item: SignalItem, now: LocalDateTime = LocalDateTime.no
     return item.deadlineText?.takeIf { it.isNotBlank() } ?: "待补充截止时间"
 }
 
+/**
+ * 仅对未完成卡片提取已校验的超星学习通 HTTPS 作业直达链接。
+ */
+fun extractXuexitongHomeworkUrl(item: SignalItem): String? {
+    if (item.status == SignalStatus.COMPLETED) return null
+    val raw = item.submissionInfo.target?.trim().orEmpty()
+    if (raw.isBlank()) return null
+    val upgraded = if (raw.startsWith("http://", ignoreCase = true)) {
+        "https://" + raw.substring(7)
+    } else {
+        raw
+    }
+    return upgraded.takeIf { XuexitongSyncClient.isAllowedChaoxingHttpsUrl(it) }
+}
+
 @Composable
 fun SignalCard(
     item: SignalItem,
@@ -68,6 +85,7 @@ fun SignalCard(
     onFixTruncation: () -> Unit,
     onConfigureReminders: () -> Unit = {},
     onOpenNamingTool: () -> Unit = {},
+    onOpenHomework: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val isCompleted = item.status == SignalStatus.COMPLETED
@@ -92,15 +110,7 @@ fun SignalCard(
         else -> SignalBoxPalette.CardBorder
     }
 
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = containerColor),
-        elevation = CardDefaults.cardElevation(
-            defaultElevation = if (isCompleted) 0.dp else 1.dp
-        ),
-        border = BorderStroke(1.dp, borderColor)
-    ) {
+    val cardContent: @Composable ColumnScope.() -> Unit = {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 15.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -305,6 +315,21 @@ fun SignalCard(
                 horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (onOpenHomework != null) {
+                    TextButton(
+                        onClick = onOpenHomework,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "去作业",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
                 TextButton(
                     onClick = onOpenNamingTool,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
@@ -354,6 +379,31 @@ fun SignalCard(
                 }
             }
         }
+    }
+
+    if (onOpenHomework != null) {
+        Card(
+            onClick = onOpenHomework,
+            modifier = modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = containerColor),
+            elevation = CardDefaults.cardElevation(
+                defaultElevation = if (isCompleted) 0.dp else 1.dp
+            ),
+            border = BorderStroke(1.dp, borderColor),
+            content = cardContent
+        )
+    } else {
+        Card(
+            modifier = modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = containerColor),
+            elevation = CardDefaults.cardElevation(
+                defaultElevation = if (isCompleted) 0.dp else 1.dp
+            ),
+            border = BorderStroke(1.dp, borderColor),
+            content = cardContent
+        )
     }
 }
 

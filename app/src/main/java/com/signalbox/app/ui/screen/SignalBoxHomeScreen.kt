@@ -89,6 +89,7 @@ import com.signalbox.app.ui.components.SignalSkeletonCard
 import com.signalbox.app.ui.components.StaggeredSpringItem
 import com.signalbox.app.ui.components.SuspectedUpdateDialog
 import com.signalbox.app.ui.components.XuexitongLoginDialog
+import com.signalbox.app.ui.components.extractXuexitongHomeworkUrl
 import com.signalbox.app.ui.theme.SignalBoxPalette
 import com.signalbox.app.util.NotificationGuardStatus
 import com.signalbox.app.util.NotificationPermissionHelper
@@ -138,6 +139,7 @@ fun SignalBoxHomeScreen(
     var showQuickAddDialog by remember { mutableStateOf(false) }
     var showXuexitongLoginDialog by remember { mutableStateOf(false) }
     var xuexitongBrowseMode by remember { mutableStateOf(false) }
+    var xuexitongInitialBrowseUrl by remember { mutableStateOf<String?>(null) }
     var showStudyAssistantSettingsDialog by remember { mutableStateOf(false) }
     var showSuspectedUpdateDialog by remember { mutableStateOf(false) }
     var showPendingMergeSheet by remember { mutableStateOf(false) }
@@ -371,10 +373,7 @@ fun SignalBoxHomeScreen(
                     pendingMergeCount = uiState.pendingConfirms.size,
                     onLoginClick = {
                         xuexitongBrowseMode = false
-                        showXuexitongLoginDialog = true
-                    },
-                    onBrowseClick = {
-                        xuexitongBrowseMode = true
+                        xuexitongInitialBrowseUrl = null
                         showXuexitongLoginDialog = true
                     },
                     onSyncNowClick = {
@@ -409,6 +408,18 @@ fun SignalBoxHomeScreen(
                             uiState.pendingConfirms.isNotEmpty() -> showPendingMergeSheet = true
                             else -> viewModel.showFeedback("当前没有待合并或疑似更新项")
                         }
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+
+            item(key = "xuexitong-browse-card") {
+                XuexitongBrowseCard(
+                    isXuexitongConnected = uiState.isXuexitongConnected,
+                    onClick = {
+                        xuexitongBrowseMode = true
+                        xuexitongInitialBrowseUrl = null
+                        showXuexitongLoginDialog = true
                     },
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
@@ -531,6 +542,9 @@ fun SignalBoxHomeScreen(
                             listState = listState,
                             modifier = Modifier.padding(horizontal = 16.dp)
                         ) {
+                            val homeworkUrl = remember(item.id, item.status, item.submissionInfo.target) {
+                                extractXuexitongHomeworkUrl(item)
+                            }
                             SignalCard(
                                 item = item,
                                 now = uiState.currentNow,
@@ -553,6 +567,13 @@ fun SignalBoxHomeScreen(
                                 onOpenNamingTool = {
                                     namingTargetSignalId = item.id
                                     showNamingDialog = true
+                                },
+                                onOpenHomework = homeworkUrl?.let { targetUrl ->
+                                    {
+                                        xuexitongBrowseMode = true
+                                        xuexitongInitialBrowseUrl = targetUrl
+                                        showXuexitongLoginDialog = true
+                                    }
                                 }
                             )
                         }
@@ -723,11 +744,13 @@ fun SignalBoxHomeScreen(
         XuexitongLoginDialog(
             clearExistingCookies = !xuexitongBrowseMode && uiState.isXuexitongConnected,
             browseMode = xuexitongBrowseMode,
+            initialBrowseUrl = xuexitongInitialBrowseUrl,
             studyAssistantSettings = studyAssistantSettings,
             studyAssistantClient = app.studyAssistantClient,
             onOpenStudySettings = { showStudyAssistantSettingsDialog = true },
             onLoginSuccess = { cookieHeader ->
                 showXuexitongLoginDialog = false
+                xuexitongInitialBrowseUrl = null
                 viewModel.onXuexitongLoginSuccess(cookieHeader) { summary ->
                     when {
                         summary.suspectedUpdateCount > 0 -> showSuspectedUpdateDialog = true
@@ -735,7 +758,10 @@ fun SignalBoxHomeScreen(
                     }
                 }
             },
-            onDismiss = { showXuexitongLoginDialog = false }
+            onDismiss = {
+                showXuexitongLoginDialog = false
+                xuexitongInitialBrowseUrl = null
+            }
         )
     }
 
@@ -848,7 +874,6 @@ private fun BentoDashboardGrid(
     suspectedUpdateCount: Int,
     pendingMergeCount: Int,
     onLoginClick: () -> Unit,
-    onBrowseClick: () -> Unit,
     onSyncNowClick: () -> Unit,
     onDisconnectClick: () -> Unit,
     onUrgencyCardClick: () -> Unit,
@@ -986,29 +1011,6 @@ private fun BentoDashboardGrid(
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "浏览",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = if (isSyncingXuexitong) {
-                                    SignalBoxPalette.InkMuted.copy(alpha = 0.45f)
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable(
-                                        enabled = !isSyncingXuexitong,
-                                        role = Role.Button,
-                                        onClick = onBrowseClick
-                                    )
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                            Text(
-                                text = "·",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = SignalBoxPalette.CardBorder
-                            )
                             Text(
                                 text = "重登",
                                 style = MaterialTheme.typography.labelMedium,
@@ -1220,6 +1222,67 @@ private fun BentoDashboardGrid(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun XuexitongBrowseCard(
+    isXuexitongConnected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BentoCard(
+        modifier = modifier.fillMaxWidth(),
+        onClick = onClick
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "学习通浏览",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = SignalBoxPalette.InkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (isXuexitongConnected) {
+                        "已带入登录态，点此直达超星页面"
+                    } else {
+                        "独立入口浏览超星官方页面与非考试练习"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SignalBoxPalette.InkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer
+            ) {
+                Text(
+                    text = "进入",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                )
             }
         }
     }
