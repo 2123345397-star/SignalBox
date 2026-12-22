@@ -1,6 +1,7 @@
 package com.signalbox.app.ui.components
 
 import android.annotation.SuppressLint
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -9,40 +10,26 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,24 +37,24 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.signalbox.app.data.local.FloatingBallMode
 import com.signalbox.app.data.local.StudyAssistantSettings
 import com.signalbox.app.data.study.StudyAssistantClient
 import com.signalbox.app.data.xuexitong.XuexitongCookieStore
 import com.signalbox.app.data.xuexitong.XuexitongSyncClient
 import com.signalbox.domain.service.StudyPageGuard
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.roundToInt
 
 private const val XUEXITONG_LOGIN_URL =
     "https://passport2.chaoxing.com/login?fid=&newversion=true&refer=https%3A%2F%2Fi.chaoxing.com"
@@ -100,7 +87,7 @@ private const val JS_PAGE_GUARD_PROBE = """
 // Read-only single-question extractor: prefers user text selection, else first visible question block.
 private const val JS_EXTRACT_SINGLE_QUESTION = """
 (function() {
-  function readFromDoc(doc, win) {
+  function readSelection(win) {
     try {
       var sel = win && win.getSelection ? String(win.getSelection() || '').trim() : '';
       if (sel.length >= 4) return sel;
@@ -123,7 +110,7 @@ private const val JS_EXTRACT_SINGLE_QUESTION = """
     }
     return '';
   }
-  var text = readFromDoc(document, window);
+  var text = readSelection(window);
   if (!text) {
     var frames = document.querySelectorAll('iframe');
     for (var i = 0; i < frames.length; i++) {
@@ -131,7 +118,7 @@ private const val JS_EXTRACT_SINGLE_QUESTION = """
         var fd = frames[i].contentDocument;
         var fw = frames[i].contentWindow;
         if (!fd) continue;
-        text = readFromDoc(fd, fw);
+        text = readSelection(fw);
         if (text) break;
       } catch (e) {}
     }
@@ -166,6 +153,7 @@ fun XuexitongLoginDialog(
     onLoginSuccess: (cookieHeader: String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val latestOnLoginSuccess by rememberUpdatedState(onLoginSuccess)
     val hasTriggeredSuccess = remember { AtomicBoolean(false) }
     val isDisposed = remember { AtomicBoolean(false) }
@@ -181,6 +169,12 @@ fun XuexitongLoginDialog(
     var statusNotice by remember { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
+    var floatingMode by remember(studyAssistantSettings.defaultMode) {
+        mutableStateOf(studyAssistantSettings.defaultMode)
+    }
+    var floatingHint by remember { mutableStateOf<String?>(null) }
+    var hintTick by remember { mutableIntStateOf(0) }
+
     var showStudySheet by remember { mutableStateOf(false) }
     var questionDraft by remember { mutableStateOf("") }
     var explanationText by remember { mutableStateOf<String?>(null) }
@@ -188,15 +182,25 @@ fun XuexitongLoginDialog(
     var explainError by remember { mutableStateOf<String?>(null) }
     var isExplaining by remember { mutableStateOf(false) }
 
+    fun showHint(msg: String) {
+        floatingHint = msg
+        hintTick++
+    }
+
+    LaunchedEffect(hintTick) {
+        if (floatingHint != null) {
+            delay(2_200L)
+            floatingHint = null
+        }
+    }
+
     fun applyPageGuard(url: String?, title: String?, snippet: String?) {
         val examDetected = StudyPageGuard.isExamPage(url = url, title = title, bodySnippet = snippet)
         isExamPageBlocked = examDetected
         if (examDetected) {
-            if (showStudySheet) {
-                showStudySheet = false
-            }
+            showStudySheet = false
             if (browseMode && studyAssistantSettings.enabled) {
-                statusNotice = "检测到考试页面，学习解析悬浮球已自动隐藏并禁用"
+                statusNotice = "当前为考试页，小信箱悬浮球已自动隐藏"
             }
         }
     }
@@ -204,16 +208,14 @@ fun XuexitongLoginDialog(
     fun probePageGuard(webView: WebView?, url: String?) {
         if (isDisposed.get() || webView == null) return
         val effectiveUrl = url ?: currentUrl
-        val quickExam = StudyPageGuard.isExamPage(effectiveUrl, webView.title, null)
-        if (quickExam) {
+        if (StudyPageGuard.isExamPage(effectiveUrl, webView.title, null)) {
             currentSnippet = ""
             applyPageGuard(effectiveUrl, webView.title, null)
             return
         }
         webView.evaluateJavascript(JS_PAGE_GUARD_PROBE) { raw ->
             if (isDisposed.get()) return@evaluateJavascript
-            val decoded = decodeJsString(raw)
-            val obj = runCatching { JSONObject(decoded) }.getOrNull()
+            val obj = runCatching { JSONObject(decodeJsString(raw)) }.getOrNull()
             val probedTitle = obj?.optString("title").orEmpty().ifBlank { webView.title.orEmpty() }
             val probedSnippet = obj?.optString("snippet").orEmpty()
             currentTitle = probedTitle
@@ -245,6 +247,34 @@ fun XuexitongLoginDialog(
         }
     }
 
+    fun openPasteSheet() {
+        if (!StudyPageGuard.isStudyAssistantAllowed(currentUrl, currentTitle, currentSnippet)) {
+            applyPageGuard(currentUrl, currentTitle, currentSnippet)
+            return
+        }
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        val clip = clipboard?.primaryClip
+            ?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)
+            ?.coerceToText(context)
+            ?.toString()
+            ?.trim()
+            .orEmpty()
+        explainError = null
+        explanationText = null
+        explanationMeta = null
+        if (clip.isNotBlank()) {
+            val cleaned = StudyPageGuard.sanitizeQuestionText(clip)
+            if (StudyPageGuard.isExamPage(currentUrl, currentTitle, cleaned)) {
+                showHint("检测到考试内容，已拒绝填入")
+                return
+            }
+            questionDraft = cleaned
+            showHint("剪贴板已填入，点击生成解析")
+        }
+        showStudySheet = true
+    }
+
     fun collectMergedCookies(extraUrl: String? = null): String {
         val cookieManager = CookieManager.getInstance()
         cookieManager.flush()
@@ -272,13 +302,13 @@ fun XuexitongLoginDialog(
         return true
     }
 
-    val showFloatingBall = browseMode &&
+    val showFloatingWidget = browseMode &&
         studyAssistantSettings.enabled &&
         !isExamPageBlocked &&
         StudyPageGuard.isStudyAssistantAllowed(currentUrl, currentTitle, currentSnippet)
 
-    LaunchedEffect(showFloatingBall) {
-        if (!showFloatingBall) {
+    LaunchedEffect(showFloatingWidget) {
+        if (!showFloatingWidget) {
             showStudySheet = false
         }
     }
@@ -351,7 +381,7 @@ fun XuexitongLoginDialog(
                         ) {
                             Text(
                                 text = if (browseMode) {
-                                    "仅限本页学习通浏览，不读其他 App；考试页自动隐藏学习解析悬浮球"
+                                    "点击小信箱打开解析 · 长按更多操作 · 考试页自动隐藏"
                                 } else {
                                     "纯本地登录：仅在设备内加密保存学习通 Cookie，用于拉取未提交作业"
                                 },
@@ -385,16 +415,8 @@ fun XuexitongLoginDialog(
                             .weight(1f)
                     ) {
                         val density = LocalDensity.current
-                        val ballSizePx = with(density) { 58.dp.toPx() }
-                        val marginPx = with(density) { 16.dp.toPx() }
                         val maxWidthPx = with(density) { maxWidth.toPx() }
                         val maxHeightPx = with(density) { maxHeight.toPx() }
-                        var ballOffsetX by remember(maxWidthPx) {
-                            mutableFloatStateOf((maxWidthPx - ballSizePx - marginPx).coerceAtLeast(0f))
-                        }
-                        var ballOffsetY by remember(maxHeightPx) {
-                            mutableFloatStateOf((maxHeightPx * 0.62f).coerceIn(0f, (maxHeightPx - ballSizePx).coerceAtLeast(0f)))
-                        }
 
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
@@ -459,57 +481,33 @@ fun XuexitongLoginDialog(
                             }
                         )
 
-                        if (showFloatingBall) {
-                            Surface(
-                                onClick = {
-                                    if (!studyAssistantSettings.isReady) {
-                                        onOpenStudySettings()
-                                    } else {
-                                        extractQuestionFromWebView()
-                                    }
-                                },
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                                shadowElevation = 8.dp,
-                                modifier = Modifier
-                                    .offset {
-                                        IntOffset(
-                                            ballOffsetX.roundToInt(),
-                                            ballOffsetY.roundToInt()
-                                        )
-                                    }
-                                    .size(58.dp)
-                                    .pointerInput(maxWidthPx, maxHeightPx) {
-                                        detectDragGestures { change, dragAmount ->
-                                            change.consume()
-                                            val upperX = (maxWidthPx - ballSizePx).coerceAtLeast(0f)
-                                            val upperY = (maxHeightPx - ballSizePx).coerceAtLeast(0f)
-                                            ballOffsetX = (ballOffsetX + dragAmount.x).coerceIn(0f, upperX)
-                                            ballOffsetY = (ballOffsetY + dragAmount.y).coerceIn(0f, upperY)
-                                        }
-                                    }
-                            ) {
-                                Column(
-                                    modifier = Modifier.fillMaxSize(),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    Text(
-                                        text = "解析",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
+                        if (showFloatingWidget) {
+                            StudyMailboxFloatingWidget(
+                                settings = studyAssistantSettings,
+                                mode = floatingMode,
+                                maxWidthPx = maxWidthPx,
+                                maxHeightPx = maxHeightPx,
+                                onModeChange = { floatingMode = it },
+                                onOpenExtractSheet = { extractQuestionFromWebView() },
+                                onOpenPasteSheet = { openPasteSheet() },
+                                onOpenSettings = onOpenStudySettings,
+                                onFeedback = ::showHint
+                            )
                         }
+
+                        FloatingHintBanner(
+                            message = floatingHint,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 12.dp)
+                        )
                     }
                 }
             }
         }
     }
 
-    if (showStudySheet && showFloatingBall) {
+    if (showStudySheet && showFloatingWidget) {
         StudyExplainSheet(
             questionText = questionDraft,
             isExplaining = isExplaining,
@@ -521,14 +519,27 @@ fun XuexitongLoginDialog(
                 explainError = null
             },
             onReExtract = { extractQuestionFromWebView() },
+            onPasteFromClipboard = { clip ->
+                val cleaned = StudyPageGuard.sanitizeQuestionText(clip)
+                if (StudyPageGuard.isExamPage(currentUrl, currentTitle, cleaned)) {
+                    explainError = "检测到考试内容，已拒绝解析"
+                    return@StudyExplainSheet
+                }
+                questionDraft = cleaned
+                explainError = null
+                explanationText = null
+                showHint("剪贴板已填入，点击生成解析")
+            },
             onExplain = {
                 val client = studyAssistantClient
                 if (client == null || !studyAssistantSettings.isReady) {
                     onOpenStudySettings()
                     return@StudyExplainSheet
                 }
-                if (!StudyPageGuard.isStudyAssistantAllowed(currentUrl, currentTitle, currentSnippet)) {
-                    applyPageGuard(currentUrl, currentTitle, currentSnippet)
+                if (!StudyPageGuard.isStudyAssistantAllowed(currentUrl, currentTitle, currentSnippet) ||
+                    StudyPageGuard.isExamPage(currentUrl, currentTitle, questionDraft)
+                ) {
+                    applyPageGuard(currentUrl, currentTitle, questionDraft)
                     return@StudyExplainSheet
                 }
                 if (isExplaining) return@StudyExplainSheet
@@ -537,146 +548,21 @@ fun XuexitongLoginDialog(
                 explanationText = null
                 explanationMeta = null
                 scope.launch {
-                    val result = client.explainQuestion(
-                        accessToken = studyAssistantSettings.accessToken,
-                        questionText = questionDraft
-                    )
+                    val result = client.explainQuestion(questionText = questionDraft)
                     isExplaining = false
                     result.onSuccess { res ->
                         explanationText = res.explanation
                         val quotaHint = res.remainingToday?.let { " · 今日剩余约 $it 次" }.orEmpty()
                         explanationMeta = "模型：${res.model}$quotaHint"
+                        showHint("AI 分析完成")
                     }.onFailure { err ->
-                        explainError = err.localizedMessage ?: "请求失败，请稍后重试"
+                        explainError = err.localizedMessage ?: "网络较慢，请稍后重试"
                     }
                 }
             },
+            onFeedback = ::showHint,
             onDismiss = { showStudySheet = false }
         )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun StudyExplainSheet(
-    questionText: String,
-    isExplaining: Boolean,
-    explanationText: String?,
-    explanationMeta: String?,
-    errorMessage: String?,
-    onQuestionTextChange: (String) -> Unit,
-    onReExtract: () -> Unit,
-    onExplain: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "单题学习解析（glm-4-flash）",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "先划选单个题目再点球更精准；不自动作答或提交",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                TextButton(onClick = onReExtract, enabled = !isExplaining) {
-                    Text("重读当前题")
-                }
-            }
-
-            OutlinedTextField(
-                value = questionText,
-                onValueChange = onQuestionTextChange,
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 3,
-                maxLines = 6,
-                label = { Text("当前提取的单题文本（可手动裁剪核对）") },
-                placeholder = { Text("请在学习通页面划选题目，或在此粘贴单道练习题") }
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("收起")
-                }
-                Button(
-                    onClick = onExplain,
-                    enabled = !isExplaining && questionText.trim().length >= 4,
-                    modifier = Modifier.weight(1.5f)
-                ) {
-                    if (isExplaining) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                    } else {
-                        Text("生成解题解析")
-                    }
-                }
-            }
-
-            errorMessage?.let { msg ->
-                Text(
-                    text = msg,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-
-            explanationText?.let { text ->
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 260.dp)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .verticalScroll(rememberScrollState())
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        explanationMeta?.let { meta ->
-                            Text(
-                                text = meta,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Text(
-                            text = text,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 

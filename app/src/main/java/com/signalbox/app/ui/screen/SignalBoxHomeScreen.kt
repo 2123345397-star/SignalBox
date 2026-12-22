@@ -551,16 +551,16 @@ fun SignalBoxHomeScreen(
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "学习通解析助手（glm-4-flash）",
+                                text = "小信箱解析助手（glm-4-flash）",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 color = SignalBoxPalette.InkPrimary
                             )
                             Text(
                                 text = if (studyAssistantSettings.isReady) {
-                                    "已启用 · 仅普通作业/复习页可用，考试页自动隐藏"
+                                    "已开启 · 免口令直连 · 考试页自动隐藏"
                                 } else {
-                                    "已关闭 · 当前仅保留纯本地待办信标功能"
+                                    "已关闭 · 仅保留待办信标功能"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SignalBoxPalette.InkMuted
@@ -772,14 +772,11 @@ fun SignalBoxHomeScreen(
     if (showStudyAssistantSettingsDialog) {
         StudyAssistantSettingsDialog(
             settings = studyAssistantSettings,
-            onSave = { enabled, token ->
-                val ok = app.studyAssistantStore.saveSettings(enabled, token)
-                if (ok) {
-                    viewModel.showFeedback(
-                        if (enabled) "已开启学习通单题解析助手（考试页自动隐藏）" else "已关闭学习解析助手，仅保留待办信标功能"
-                    )
-                }
-                ok
+            onSave = { updated ->
+                app.studyAssistantStore.saveSettings(updated)
+                viewModel.showFeedback(
+                    if (updated.enabled) "已开启小信箱解析助手（考试页自动隐藏）" else "已关闭，仅保留待办信标功能"
+                )
             },
             onDismiss = { showStudyAssistantSettingsDialog = false }
         )

@@ -2,31 +2,36 @@ package com.signalbox.app.data.local
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.nio.charset.StandardCharsets
-import java.security.KeyStore
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
+
+enum class FloatingBallMode(val label: String) {
+    BALL("小球"),
+    TOOLBAR("工具栏"),
+    HIDDEN("隐藏")
+}
+
+enum class FloatingBallSize(val label: String, val sizeDp: Int) {
+    SMALL("小", 46),
+    MEDIUM("中", 54),
+    LARGE("大", 62)
+}
 
 data class StudyAssistantSettings(
     val enabled: Boolean = false,
-    val accessToken: String = ""
+    val defaultMode: FloatingBallMode = FloatingBallMode.BALL,
+    val ballSize: FloatingBallSize = FloatingBallSize.MEDIUM,
+    val opacity: Float = 0.78f,
+    val autoEdgeSnap: Boolean = true,
+    val idleDimEnabled: Boolean = true
 ) {
     val isReady: Boolean
-        get() = enabled && accessToken.isNotBlank()
+        get() = enabled
 }
 
 /**
- * 学习解析助手本地配置存储：
- * - 默认关闭（纯信标箱 DDL 模式）；
- * - 代理访问口令使用 Android Keystore AES/GCM/NoPadding 加密保存，不上传、不写死在 APK。
+ * 学习通小信箱助手本地偏好存储（免口令版，默认关闭，纯本地保存 UI 个性化参数）。
  */
 class StudyAssistantStore(context: Context) {
 
@@ -39,88 +44,55 @@ class StudyAssistantStore(context: Context) {
     val settingsState: StateFlow<StudyAssistantSettings> = _settingsState.asStateFlow()
 
     @Synchronized
-    fun saveSettings(enabled: Boolean, accessToken: String): Boolean {
-        val cleanToken = accessToken.trim()
-        val editor = prefs.edit().putBoolean(KEY_ENABLED, enabled)
-        if (cleanToken.isBlank()) {
-            editor.remove(KEY_ENCRYPTED_TOKEN).apply()
-            _settingsState.value = StudyAssistantSettings(enabled = enabled, accessToken = "")
-            return true
+    fun saveSettings(settings: StudyAssistantSettings) {
+        val normalizedMode = if (settings.defaultMode == FloatingBallMode.HIDDEN) {
+            FloatingBallMode.BALL
+        } else {
+            settings.defaultMode
         }
-        val encrypted = runCatching { encrypt(cleanToken) }.getOrNull() ?: return false
-        editor.putString(KEY_ENCRYPTED_TOKEN, encrypted).apply()
-        _settingsState.value = StudyAssistantSettings(enabled = enabled, accessToken = cleanToken)
-        return true
-    }
-
-    @Synchronized
-    fun setEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
-        _settingsState.value = _settingsState.value.copy(enabled = enabled)
+        val normalized = settings.copy(
+            defaultMode = normalizedMode,
+            opacity = settings.opacity.coerceIn(0.25f, 0.95f)
+        )
+        prefs.edit()
+            .putBoolean(KEY_ENABLED, normalized.enabled)
+            .putString(KEY_DEFAULT_MODE, normalized.defaultMode.name)
+            .putString(KEY_BALL_SIZE, normalized.ballSize.name)
+            .putFloat(KEY_OPACITY, normalized.opacity)
+            .putBoolean(KEY_AUTO_EDGE_SNAP, normalized.autoEdgeSnap)
+            .putBoolean(KEY_IDLE_DIM, normalized.idleDimEnabled)
+            .remove(KEY_LEGACY_TOKEN)
+            .apply()
+        _settingsState.value = normalized
     }
 
     private fun loadSettings(): StudyAssistantSettings {
-        val enabled = prefs.getBoolean(KEY_ENABLED, false)
-        val encoded = prefs.getString(KEY_ENCRYPTED_TOKEN, null)
-        val token = if (encoded.isNullOrBlank()) {
-            ""
-        } else {
-            runCatching { decrypt(encoded) }.getOrDefault("")
+        val mode = runCatching {
+            FloatingBallMode.valueOf(prefs.getString(KEY_DEFAULT_MODE, FloatingBallMode.BALL.name).orEmpty())
+        }.getOrDefault(FloatingBallMode.BALL).let {
+            if (it == FloatingBallMode.HIDDEN) FloatingBallMode.BALL else it
         }
-        return StudyAssistantSettings(enabled = enabled, accessToken = token)
-    }
-
-    private fun encrypt(plaintext: String): String {
-        val key = getExistingSecretKey() ?: createSecretKey()
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key)
-        val iv = cipher.iv
-        val ciphertext = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
-        val payload = ByteArray(1 + iv.size + ciphertext.size)
-        payload[0] = iv.size.toByte()
-        System.arraycopy(iv, 0, payload, 1, iv.size)
-        System.arraycopy(ciphertext, 0, payload, 1 + iv.size, ciphertext.size)
-        return Base64.encodeToString(payload, Base64.NO_WRAP)
-    }
-
-    private fun decrypt(encoded: String): String {
-        val payload = Base64.decode(encoded, Base64.NO_WRAP)
-        require(payload.size > 1 + 12) { "Invalid payload" }
-        val ivLength = payload[0].toInt() and 0xFF
-        require(ivLength in 12..16 && payload.size > 1 + ivLength + 16) { "Invalid IV" }
-        val iv = payload.copyOfRange(1, 1 + ivLength)
-        val ciphertext = payload.copyOfRange(1 + ivLength, payload.size)
-        val key = getExistingSecretKey() ?: throw IllegalStateException("Key missing")
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-        return String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8)
-    }
-
-    private fun getExistingSecretKey(): SecretKey? {
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        return keyStore.getKey(KEY_ALIAS, null) as? SecretKey
-    }
-
-    private fun createSecretKey(): SecretKey {
-        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        val size = runCatching {
+            FloatingBallSize.valueOf(prefs.getString(KEY_BALL_SIZE, FloatingBallSize.MEDIUM.name).orEmpty())
+        }.getOrDefault(FloatingBallSize.MEDIUM)
+        return StudyAssistantSettings(
+            enabled = prefs.getBoolean(KEY_ENABLED, false),
+            defaultMode = mode,
+            ballSize = size,
+            opacity = prefs.getFloat(KEY_OPACITY, 0.78f).coerceIn(0.25f, 0.95f),
+            autoEdgeSnap = prefs.getBoolean(KEY_AUTO_EDGE_SNAP, true),
+            idleDimEnabled = prefs.getBoolean(KEY_IDLE_DIM, true)
         )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        keyGenerator.init(spec)
-        return keyGenerator.generateKey()
     }
 
     companion object {
         private const val PREFS_NAME = "signalbox_study_assistant"
         private const val KEY_ENABLED = "enabled"
-        private const val KEY_ENCRYPTED_TOKEN = "encrypted_access_token"
-        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        private const val KEY_ALIAS = "signalbox_study_proxy_token_aes_gcm"
-        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val KEY_DEFAULT_MODE = "default_mode"
+        private const val KEY_BALL_SIZE = "ball_size"
+        private const val KEY_OPACITY = "opacity"
+        private const val KEY_AUTO_EDGE_SNAP = "auto_edge_snap"
+        private const val KEY_IDLE_DIM = "idle_dim"
+        private const val KEY_LEGACY_TOKEN = "encrypted_access_token"
     }
 }

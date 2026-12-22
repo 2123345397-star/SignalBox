@@ -94,6 +94,55 @@ class StudyProxyTest(unittest.TestCase):
         status3, _ = self._post({"question": "什么是队列的先进先出？"})
         self.assertEqual(status3, 429)
 
+    def test_tokenless_mode_still_enforces_exam_block_and_limits(self) -> None:
+        open_cfg = ProxyConfig(
+            host="127.0.0.1",
+            port=0,
+            glm_api_key="test-upstream-key",
+            glm_model="glm-4-flash",
+            require_access_token=False,
+            daily_global_limit=5,
+            per_ip_minute_limit=1,
+            per_ip_daily_limit=3,
+        )
+        open_limiter = RateLimiter(5, 1, 3, clock=lambda: self.now)
+        srv = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            make_handler(open_cfg, open_limiter, upstream_fn=lambda c, q: "【参考答案】8\n【分步解析】2^3=8"),
+        )
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            port = srv.server_address[1]
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as resp:
+                health = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(health["configured"])
+            self.assertFalse(health["authRequired"])
+
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/explain",
+                data=json.dumps({"question": "2的3次方等于多少？"}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Real-IP": "10.0.0.9"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("【参考答案】", json.loads(resp.read().decode("utf-8"))["explanation"])
+
+            req2 = urllib.request.Request(
+                f"http://127.0.0.1:{port}/explain",
+                data=json.dumps({"question": "2的4次方等于多少？"}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Real-IP": "10.0.0.9"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req2, timeout=5)
+            self.assertEqual(ctx.exception.code, 429)
+            ctx.exception.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,8 +3,8 @@
 本服务零第三方依赖（仅 Python 3 标准库），用于安全中转智谱 **`glm-4-flash`**（OpenAI 兼容接口），确保 `GLM_API_KEY` **永远不打包进 APK**。
 
 ## 安全保护项
-- 强制 `Authorization: Bearer <SIGNALBOX_ACCESS_TOKEN>`（`hmac.compare_digest` 恒定时间比对）
-- 锁死模型名（默认 `glm-4-flash`）与辅导 `system` prompt（客户端只能传 `{"question": "..."}`）
+- 支持 `REQUIRE_ACCESS_TOKEN=0`（免口令模式）或 `REQUIRE_ACCESS_TOKEN=1`（Bearer 口令恒定时间校验）
+- 锁死模型名（默认 `glm-4-flash`）与辅导/解析 `system` prompt（客户端只能传 `{"question": "..."}`）
 - 服务端二次拦截考试特征关键词
 - 限制请求体 `<= 8 KB`、单题 `<= 2500` 字、Nginx + 应用层双层限流与每日配额上限
 - 仅监听 `127.0.0.1:8787`，只能通过 Nginx 转发访问

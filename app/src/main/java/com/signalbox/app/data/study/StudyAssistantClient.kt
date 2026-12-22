@@ -18,7 +18,7 @@ data class StudyExplanationResult(
 )
 
 /**
- * 调用自托管阿里云 GLM-4-Flash 防盗刷代理（禁重定向、仅信任配置主机、不携带任何学习通 Cookie）。
+ * 调用自托管阿里云 GLM-4-Flash 代理（免口令版；禁重定向、仅信任配置主机、不带任何学习通 Cookie）。
  */
 class StudyAssistantClient(
     private val proxyUrl: String = BuildConfig.STUDY_PROXY_URL,
@@ -26,20 +26,15 @@ class StudyAssistantClient(
 ) {
 
     suspend fun explainQuestion(
-        accessToken: String,
         questionText: String
     ): Result<StudyExplanationResult> = withContext(Dispatchers.IO) {
         try {
-            val cleanToken = accessToken.trim()
-            if (cleanToken.isBlank()) {
-                return@withContext Result.failure(IllegalArgumentException("请先在设置中填入阿里云代理访问口令"))
-            }
             val endpoint = StudyPageGuard.validateProxyEndpoint(proxyUrl, allowedHost)
                 ?: return@withContext Result.failure(IllegalStateException("代理地址未通过主机校验"))
 
             val cleanedQuestion = StudyPageGuard.sanitizeQuestionText(questionText)
             if (cleanedQuestion.length < 4) {
-                return@withContext Result.failure(IllegalArgumentException("题目文本过短，请先划选或补充题干"))
+                return@withContext Result.failure(IllegalArgumentException("题目太短，请粘贴完整题干"))
             }
 
             val payload = JSONObject().put("question", cleanedQuestion).toString()
@@ -52,7 +47,6 @@ class StudyAssistantClient(
                 doOutput = true
                 setFixedLengthStreamingMode(bodyBytes.size)
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Authorization", "Bearer $cleanToken")
             }
 
             try {
@@ -68,18 +62,17 @@ class StudyAssistantClient(
                 if (code !in 200..299) {
                     val serverError = json?.optString("error")?.takeIf { it.isNotBlank() }
                     val msg = serverError ?: when (code) {
-                        401 -> "访问口令无效，请检查设置中的口令"
-                        403 -> "检测到考试页面内容，已拒绝解析"
-                        429 -> "请求过于频繁或今日额度已用完，请稍后再试"
-                        503 -> "阿里云代理尚未配置 GLM_API_KEY 或访问口令"
-                        else -> "解析服务返回异常 HTTP $code"
+                        403 -> "当前疑似考试内容，已停止解析"
+                        429 -> "请求太频繁或今日额度已满，请稍后再试"
+                        503 -> "解析服务未就绪，请稍后再试"
+                        else -> "解析服务异常（HTTP $code）"
                     }
                     return@withContext Result.failure(IllegalStateException(msg))
                 }
 
                 val explanation = json?.optString("explanation")?.trim().orEmpty()
                 if (explanation.isBlank()) {
-                    return@withContext Result.failure(IllegalStateException("模型未返回有效解析内容"))
+                    return@withContext Result.failure(IllegalStateException("模型未返回有效解析"))
                 }
                 val model = json?.optString("model")?.ifBlank { "glm-4-flash" } ?: "glm-4-flash"
                 val remaining = if (json != null && json.has("remainingToday")) {
@@ -101,7 +94,9 @@ class StudyAssistantClient(
             throw e
         } catch (e: Exception) {
             Result.failure(
-                IllegalStateException(e.localizedMessage?.takeIf { it.isNotBlank() } ?: "连接阿里云解析代理失败")
+                IllegalStateException(
+                    e.localizedMessage?.takeIf { it.isNotBlank() } ?: "网络较慢，请检查连接后重试"
+                )
             )
         }
     }
