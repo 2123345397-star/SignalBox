@@ -1,6 +1,12 @@
 package com.signalbox.app.ui.components
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.os.Build
+import android.os.PowerManager
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
@@ -37,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,9 +51,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -62,6 +68,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,10 +80,74 @@ import com.signalbox.app.ui.theme.SignalBoxPalette
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
-private val NEUMORPHIC_SHADOW_ALPHAS = floatArrayOf(0.38f, 0.24f, 0.15f, 0.09f, 0.04f)
+private val NEUMORPHIC_SHADOW_ALPHAS = floatArrayOf(0.36f, 0.20f, 0.08f)
+
+private val bentoBgBrush = Brush.verticalGradient(
+    colors = listOf(
+        Color.White.copy(alpha = 0.84f),
+        SignalBoxPalette.GlassSurface
+    )
+)
+
+private val bentoBorderBrush = Brush.linearGradient(
+    colors = listOf(
+        Color.White.copy(alpha = 0.94f),
+        SignalBoxPalette.GlassBorderBottom
+    )
+)
+
+private val heroWhiteVeilColors = listOf(
+    Color.White.copy(alpha = 0.22f),
+    Color.White.copy(alpha = 0.10f),
+    Color.White.copy(alpha = 0.28f)
+)
+
+private val cachedHeroNoiseBrush: ShaderBrush by lazy {
+    val noiseBitmap = createDeterministicNoiseBitmap(tileSize = 128)
+    val noiseShader = ImageShader(noiseBitmap, TileMode.Repeated, TileMode.Repeated)
+    object : ShaderBrush() {
+        override fun createShader(size: Size) = noiseShader
+    }
+}
 
 /**
- * Generates a deterministic fine-grain noise tile once and caches it via [remember].
+ * Dynamically observes system Battery Saver mode so decorative animations automatically degrade.
+ */
+@Composable
+fun rememberPowerSaveMode(): Boolean {
+    val context = LocalContext.current
+    val powerManager = remember(context) {
+        context.applicationContext.getSystemService(PowerManager::class.java)
+    }
+    var isPowerSave by remember(powerManager) {
+        mutableStateOf(powerManager?.isPowerSaveMode == true)
+    }
+
+    DisposableEffect(context, powerManager) {
+        val appContext = context.applicationContext
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                isPowerSave = powerManager?.isPowerSaveMode == true
+            }
+        }
+        val filter = IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                appContext.registerReceiver(receiver, filter)
+            }
+        }
+        onDispose {
+            runCatching { appContext.unregisterReceiver(receiver) }
+        }
+    }
+    return isPowerSave
+}
+
+/**
+ * Generates a deterministic fine-grain noise tile once and caches it process-wide.
  */
 private fun createDeterministicNoiseBitmap(tileSize: Int = 128): ImageBitmap {
     val pixels = IntArray(tileSize * tileSize)
@@ -96,7 +167,7 @@ private fun createDeterministicNoiseBitmap(tileSize: Int = 128): ImageBitmap {
 }
 
 /**
- * Diffused pastel Mesh Gradient Hero card with cached procedural grain overlay.
+ * Diffused pastel Mesh Gradient Hero card with process-cached procedural grain overlay.
  */
 @Composable
 fun MeshGradientHeroCard(
@@ -105,14 +176,8 @@ fun MeshGradientHeroCard(
     onSettingsClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(24.dp)
-    val noiseBrush = remember {
-        val noiseBitmap = createDeterministicNoiseBitmap(tileSize = 128)
-        val noiseShader = ImageShader(noiseBitmap, TileMode.Repeated, TileMode.Repeated)
-        object : ShaderBrush() {
-            override fun createShader(size: Size) = noiseShader
-        }
-    }
+    val shape = remember { RoundedCornerShape(24.dp) }
+    val noiseBrush = remember { cachedHeroNoiseBrush }
 
     Box(
         modifier = modifier
@@ -124,63 +189,44 @@ fun MeshGradientHeroCard(
                 spotColor = SignalBoxPalette.SoftShadowTint.copy(alpha = 0.22f)
             )
             .clip(shape)
-            .drawBehind {
-                drawRect(color = SignalBoxPalette.MeshBase)
-
+            .drawWithCache {
                 val maxDim = size.maxDimension.coerceAtLeast(1f)
-
-                // Top-left soft rose pink bloom
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.0f to SignalBoxPalette.MeshPink.copy(alpha = 0.88f),
-                            0.52f to SignalBoxPalette.MeshPink.copy(alpha = 0.36f),
-                            1.0f to Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.14f, size.height * 0.12f),
-                        radius = maxDim * 0.72f
-                    )
+                val pinkBrush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0.0f to SignalBoxPalette.MeshPink.copy(alpha = 0.88f),
+                        0.52f to SignalBoxPalette.MeshPink.copy(alpha = 0.36f),
+                        1.0f to Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.14f, size.height * 0.12f),
+                    radius = maxDim * 0.72f
                 )
-
-                // Top-right & center-right soft lavender glow
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.0f to SignalBoxPalette.MeshLavender.copy(alpha = 0.86f),
-                            0.54f to SignalBoxPalette.MeshLavender.copy(alpha = 0.34f),
-                            1.0f to Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.62f, size.height * 0.08f),
-                        radius = maxDim * 0.78f
-                    )
+                val lavenderBrush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0.0f to SignalBoxPalette.MeshLavender.copy(alpha = 0.86f),
+                        0.54f to SignalBoxPalette.MeshLavender.copy(alpha = 0.34f),
+                        1.0f to Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.62f, size.height * 0.08f),
+                    radius = maxDim * 0.78f
                 )
-
-                // Bottom-right serene soft blue bloom
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.0f to SignalBoxPalette.MeshBlue.copy(alpha = 0.90f),
-                            0.55f to SignalBoxPalette.MeshBlue.copy(alpha = 0.36f),
-                            1.0f to Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.90f, size.height * 0.92f),
-                        radius = maxDim * 0.76f
-                    )
+                val blueBrush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0.0f to SignalBoxPalette.MeshBlue.copy(alpha = 0.90f),
+                        0.55f to SignalBoxPalette.MeshBlue.copy(alpha = 0.36f),
+                        1.0f to Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.90f, size.height * 0.92f),
+                    radius = maxDim * 0.76f
                 )
-
-                // Gentle white veil to unify contrast for crisp dark-slate typography
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.22f),
-                            Color.White.copy(alpha = 0.10f),
-                            Color.White.copy(alpha = 0.28f)
-                        )
-                    )
-                )
-
-                // Fine procedural noise texture tiled natively on GPU
-                drawRect(brush = noiseBrush, alpha = 0.055f)
+                val veilBrush = Brush.verticalGradient(colors = heroWhiteVeilColors)
+                onDrawBehind {
+                    drawRect(color = SignalBoxPalette.MeshBase)
+                    drawRect(brush = pinkBrush)
+                    drawRect(brush = lavenderBrush)
+                    drawRect(brush = blueBrush)
+                    drawRect(brush = veilBrush)
+                    drawRect(brush = noiseBrush, alpha = 0.055f)
+                }
             }
             .border(
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.82f)),
@@ -294,30 +340,29 @@ fun AppleFrostedBackdrop(
     val c3 = if (darkTheme) Color(0xFF123638).copy(alpha = 0.45f) else SignalBoxPalette.AmbientBottom.copy(alpha = 0.65f)
 
     Box(
-        modifier = modifier.drawBehind {
-            drawRect(color = base)
+        modifier = modifier.drawWithCache {
             val maxDim = size.maxDimension.coerceAtLeast(1f)
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(c1, Color.Transparent),
-                    center = Offset(size.width * 0.12f, size.height * 0.06f),
-                    radius = maxDim * 0.68f
-                )
+            val topStartBrush = Brush.radialGradient(
+                colors = listOf(c1, Color.Transparent),
+                center = Offset(size.width * 0.12f, size.height * 0.06f),
+                radius = maxDim * 0.68f
             )
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(c2, Color.Transparent),
-                    center = Offset(size.width * 0.92f, size.height * 0.18f),
-                    radius = maxDim * 0.62f
-                )
+            val topEndBrush = Brush.radialGradient(
+                colors = listOf(c2, Color.Transparent),
+                center = Offset(size.width * 0.92f, size.height * 0.18f),
+                radius = maxDim * 0.62f
             )
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(c3, Color.Transparent),
-                    center = Offset(size.width * 0.55f, size.height * 0.90f),
-                    radius = maxDim * 0.68f
-                )
+            val bottomBrush = Brush.radialGradient(
+                colors = listOf(c3, Color.Transparent),
+                center = Offset(size.width * 0.55f, size.height * 0.90f),
+                radius = maxDim * 0.68f
             )
+            onDrawBehind {
+                drawRect(color = base)
+                drawRect(brush = topStartBrush)
+                drawRect(brush = topEndBrush)
+                drawRect(brush = bottomBrush)
+            }
         },
         content = content
     )
@@ -333,7 +378,7 @@ fun BentoCard(
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     val clickModifier = if (onClick != null) {
         Modifier.clickable(role = Role.Button, onClick = onClick)
     } else {
@@ -349,22 +394,10 @@ fun BentoCard(
                 spotColor = SignalBoxPalette.SoftShadowTint.copy(alpha = 0.14f)
             )
             .clip(shape)
-            .background(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.84f),
-                        SignalBoxPalette.GlassSurface
-                    )
-                )
-            )
+            .background(brush = bentoBgBrush)
             .border(
                 width = 1.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.94f),
-                        SignalBoxPalette.GlassBorderBottom
-                    )
-                ),
+                brush = bentoBorderBrush,
                 shape = shape
             )
             .then(clickModifier),
@@ -384,14 +417,15 @@ fun NeumorphicControlButton(
     cornerRadius: Dp = 18.dp,
     icon: (@Composable () -> Unit)? = null
 ) {
+    val isPowerSave = rememberPowerSaveMode()
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressProgress by animateFloatAsState(
         targetValue = if (isPressed) 1f else 0f,
-        animationSpec = tween(durationMillis = 135),
+        animationSpec = tween(durationMillis = if (isPowerSave) 0 else 135),
         label = "neumorphicPressProgress"
     )
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
 
     Box(
         modifier = modifier
@@ -400,63 +434,80 @@ fun NeumorphicControlButton(
                 scaleX = scale
                 scaleY = scale
             }
-            .drawBehind {
+            .drawWithCache {
                 val radiusPx = cornerRadius.toPx()
-                val raisedFactor = 1f - pressProgress
+                val corner = CornerRadius(radiusPx)
+                val strokeWidthPx = 1.dp.toPx()
+                val restingRimBrush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.78f),
+                        SignalBoxPalette.NeumorphicDarkShadow.copy(alpha = 0.28f)
+                    ),
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height)
+                )
+                val restingStroke = Stroke(width = strokeWidthPx)
 
-                // Unpressed convex outer shadows smoothly converge to zero on press
-                if (raisedFactor > 0.01f) {
-                    val baseOffsetPx = 4.dp.toPx() * raisedFactor
-                    val steps = NEUMORPHIC_SHADOW_ALPHAS.size
-                    val maxSpreadPx = 5.dp.toPx() * raisedFactor
+                onDrawBehind {
+                    val raisedFactor = 1f - pressProgress
 
-                    for (step in (steps - 1) downTo 0) {
-                        val spread = maxSpreadPx * (step.toFloat() / (steps - 1))
-                        val alphaScale = NEUMORPHIC_SHADOW_ALPHAS[step] * raisedFactor
-                        val expandedRadius = CornerRadius(radiusPx + spread * 0.7f)
-                        val expandedSize = Size(
-                            width = size.width + spread * 2f,
-                            height = size.height + spread * 2f
-                        )
+                    // Unpressed convex outer shadows smoothly converge to zero on press
+                    if (raisedFactor > 0.01f) {
+                        val baseOffsetPx = 4.dp.toPx() * raisedFactor
+                        if (isPowerSave) {
+                            drawRoundRect(
+                                color = SignalBoxPalette.NeumorphicDarkShadow.copy(alpha = 0.28f * raisedFactor),
+                                topLeft = Offset(baseOffsetPx * 0.75f, baseOffsetPx * 0.75f),
+                                size = size,
+                                cornerRadius = corner
+                            )
+                        } else {
+                            val steps = NEUMORPHIC_SHADOW_ALPHAS.size
+                            val maxSpreadPx = 5.dp.toPx() * raisedFactor
 
-                        // Bottom-right cool gray shadow
+                            for (step in (steps - 1) downTo 0) {
+                                val spread = maxSpreadPx * (step.toFloat() / (steps - 1))
+                                val alphaScale = NEUMORPHIC_SHADOW_ALPHAS[step] * raisedFactor
+                                val expandedRadius = CornerRadius(radiusPx + spread * 0.7f)
+                                val expandedSize = Size(
+                                    width = size.width + spread * 2f,
+                                    height = size.height + spread * 2f
+                                )
+
+                                // Bottom-right cool gray shadow
+                                drawRoundRect(
+                                    color = SignalBoxPalette.NeumorphicDarkShadow.copy(alpha = alphaScale * 1.15f),
+                                    topLeft = Offset(baseOffsetPx - spread, baseOffsetPx - spread),
+                                    size = expandedSize,
+                                    cornerRadius = expandedRadius
+                                )
+
+                                // Top-left soft white highlight shadow
+                                drawRoundRect(
+                                    color = SignalBoxPalette.NeumorphicLightShadow.copy(alpha = (alphaScale * 1.35f).coerceAtMost(0.95f)),
+                                    topLeft = Offset(-baseOffsetPx - spread, -baseOffsetPx - spread),
+                                    size = expandedSize,
+                                    cornerRadius = expandedRadius
+                                )
+                            }
+                        }
+                    }
+
+                    // Surface body matching the #EEF1F6 canvas
+                    drawRoundRect(
+                        color = SignalBoxPalette.CanvasBackground,
+                        cornerRadius = corner
+                    )
+
+                    // Subtle top-left rim highlight in raised state (zero alloc when resting)
+                    if (raisedFactor > 0.01f) {
                         drawRoundRect(
-                            color = SignalBoxPalette.NeumorphicDarkShadow.copy(alpha = alphaScale * 1.15f),
-                            topLeft = Offset(baseOffsetPx - spread, baseOffsetPx - spread),
-                            size = expandedSize,
-                            cornerRadius = expandedRadius
-                        )
-
-                        // Top-left soft white highlight shadow
-                        drawRoundRect(
-                            color = SignalBoxPalette.NeumorphicLightShadow.copy(alpha = (alphaScale * 1.35f).coerceAtMost(0.95f)),
-                            topLeft = Offset(-baseOffsetPx - spread, -baseOffsetPx - spread),
-                            size = expandedSize,
-                            cornerRadius = expandedRadius
+                            brush = restingRimBrush,
+                            cornerRadius = corner,
+                            alpha = raisedFactor,
+                            style = restingStroke
                         )
                     }
-                }
-
-                // Surface body matching the #EEF1F6 canvas
-                drawRoundRect(
-                    color = SignalBoxPalette.CanvasBackground,
-                    cornerRadius = CornerRadius(radiusPx)
-                )
-
-                // Subtle top-left rim highlight in raised state
-                if (raisedFactor > 0.01f) {
-                    drawRoundRect(
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.78f * raisedFactor),
-                                SignalBoxPalette.NeumorphicDarkShadow.copy(alpha = 0.28f * raisedFactor)
-                            ),
-                            start = Offset.Zero,
-                            end = Offset(size.width, size.height)
-                        ),
-                        cornerRadius = CornerRadius(radiusPx),
-                        style = Stroke(width = 1.dp.toPx())
-                    )
                 }
             }
             .clip(shape)
@@ -586,6 +637,12 @@ fun ScrollDrivenRevealCard(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
+    if (rememberPowerSaveMode()) {
+        Box(modifier = modifier) {
+            content()
+        }
+        return
+    }
     Box(
         modifier = modifier.graphicsLayer {
             val layoutInfo = listState.layoutInfo
@@ -630,6 +687,12 @@ fun StaggeredSpringItem(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
+    if (rememberPowerSaveMode()) {
+        Box(modifier = modifier) {
+            content()
+        }
+        return
+    }
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         delay((index.coerceAtMost(8)) * 100L)
@@ -743,16 +806,22 @@ fun SignalSkeletonCard(
     modifier: Modifier = Modifier
 ) {
     val isDark = isSystemInDarkTheme()
-    val transition = rememberInfiniteTransition(label = "skeletonPulse")
-    val pulseAlpha by transition.animateFloat(
-        initialValue = 0.42f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "skeletonAlpha"
-    )
+    val isPowerSave = rememberPowerSaveMode()
+    val pulseAlpha = if (isPowerSave) {
+        0.72f
+    } else {
+        val transition = rememberInfiniteTransition(label = "skeletonPulse")
+        val animated by transition.animateFloat(
+            initialValue = 0.42f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 850),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "skeletonAlpha"
+        )
+        animated
+    }
     val blockColor = if (isDark) Color(0xFF2B3344) else Color(0xFFE2E8F0)
     val cardBg = if (isDark) Color(0xFF1A1F2B) else Color.White
 
@@ -766,7 +835,7 @@ fun SignalSkeletonCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp)
-                .alpha(pulseAlpha),
+                .graphicsLayer { alpha = pulseAlpha },
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(

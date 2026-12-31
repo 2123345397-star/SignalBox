@@ -6,6 +6,11 @@ import com.signalbox.domain.parser.XuexitongCourse
 import com.signalbox.domain.parser.XuexitongRawAssignment
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -15,6 +20,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.time.LocalDateTime
+import java.util.concurrent.atomic.AtomicReference
 
 sealed interface XuexitongSyncResult {
     data class Success(
@@ -61,12 +67,43 @@ class XuexitongSyncClient(
             )
         }
 
+        val outcomes = arrayOfNulls<AssignmentFetchOutcome>(courses.size)
+        val firstExpired = AtomicReference<XuexitongSyncResult.SessionExpired?>(null)
+        val semaphore = Semaphore(MAX_CONCURRENT_COURSE_FETCHES)
+
+        supervisorScope {
+            val jobs = ArrayList<Job>(courses.size)
+            val deferreds = courses.mapIndexed { index, course ->
+                async(Dispatchers.IO) {
+                    semaphore.withPermit {
+                        if (firstExpired.get() != null) return@withPermit
+                        val workOutcome = fetchCourseAssignments(course, cookieHeader, referenceTime)
+                        outcomes[index] = workOutcome
+                        if (workOutcome is AssignmentFetchOutcome.SessionExpired) {
+                            if (firstExpired.compareAndSet(null, XuexitongSyncResult.SessionExpired(workOutcome.message))) {
+                                jobs.forEach { it.cancel() }
+                            }
+                        }
+                    }
+                }.also { jobs.add(it) }
+            }
+            deferreds.forEach { deferred ->
+                try {
+                    deferred.await()
+                } catch (e: CancellationException) {
+                    if (firstExpired.get() == null) throw e
+                }
+            }
+        }
+
+        firstExpired.get()?.let { return@withContext it }
+
         val allRawAssignments = mutableListOf<XuexitongRawAssignment>()
         var succeededCourses = 0
         var lastError: String? = null
 
-        for (course in courses) {
-            when (val workOutcome = fetchCourseAssignments(course, cookieHeader, referenceTime)) {
+        for (workOutcome in outcomes) {
+            when (workOutcome) {
                 is AssignmentFetchOutcome.Loaded -> {
                     succeededCourses++
                     allRawAssignments.addAll(workOutcome.assignments)
@@ -77,6 +114,7 @@ class XuexitongSyncClient(
                 is AssignmentFetchOutcome.NetworkError -> {
                     lastError = workOutcome.message
                 }
+                null -> Unit
             }
         }
 
@@ -220,20 +258,30 @@ class XuexitongSyncClient(
                 val statusCode = connection.responseCode
                 if (statusCode in REDIRECT_STATUS_CODES) {
                     if (hop == MAX_REDIRECTS) {
+                        connection.disconnect()
                         return HttpOutcome.Error("请求重定向次数过多")
                     }
                     val location = connection.getHeaderField("Location")?.trim()
                     if (location.isNullOrBlank()) {
+                        connection.disconnect()
                         return HttpOutcome.Error("重定向响应缺少目标地址")
                     }
                     val nextUrl = runCatching { URI(currentUrl).resolve(location).toString() }.getOrNull()
-                        ?: return HttpOutcome.Error("重定向目标地址格式无效")
+                        ?: run {
+                            connection.disconnect()
+                            return HttpOutcome.Error("重定向目标地址格式无效")
+                        }
                     if (parser.isSessionExpiredResponse("", nextUrl)) {
+                        connection.disconnect()
                         return HttpOutcome.SessionExpired("学习通登录已失效，请重新登录")
                     }
                     if (!isAllowedChaoxingHttpsUrl(nextUrl)) {
+                        connection.disconnect()
                         return HttpOutcome.Error("重定向至非超星 HTTPS 域名，已中止请求")
                     }
+                    // 关闭重定向响应体以将连接归还连接池复用 TLS 会话
+                    runCatching { connection.inputStream?.close() }
+                    runCatching { connection.errorStream?.close() }
                     currentUrl = nextUrl
                     continue
                 }
@@ -262,11 +310,11 @@ class XuexitongSyncClient(
                 }
                 return HttpOutcome.Ok(body = body, finalUrl = currentUrl)
             } catch (e: CancellationException) {
+                connection?.disconnect()
                 throw e
             } catch (e: Exception) {
-                return HttpOutcome.Error(e.message?.takeIf { it.isNotBlank() } ?: "网络连接失败，请稍后重试")
-            } finally {
                 connection?.disconnect()
+                return HttpOutcome.Error(e.message?.takeIf { it.isNotBlank() } ?: "网络连接失败，请稍后重试")
             }
         }
         return HttpOutcome.Error("请求重定向次数过多")
@@ -296,6 +344,7 @@ class XuexitongSyncClient(
     companion object {
         private const val TIMEOUT_MILLIS = 15_000
         private const val MAX_REDIRECTS = 5
+        private const val MAX_CONCURRENT_COURSE_FETCHES = 3
         private const val COURSE_LIST_JSON_URL =
             "https://mooc1-api.chaoxing.com/mycourse/backclazzdata?view=json&rss=1"
         private const val COURSE_LIST_HTML_URL =

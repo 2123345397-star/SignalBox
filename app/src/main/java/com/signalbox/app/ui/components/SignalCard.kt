@@ -95,12 +95,23 @@ fun SignalCard(
 ) {
     val isCompleted = item.status == SignalStatus.COMPLETED
     var expanded by remember(item.id) { mutableStateOf(false) }
-    val urgency = UrgencyAndConflictCalculator.classifyUrgency(item, now)
+    val urgency = remember(item.id, item.status, item.deadline, now) {
+        UrgencyAndConflictCalculator.classifyUrgency(item, now)
+    }
     val isHighUrgency = !isCompleted && (urgency == UrgencyLevel.OVERDUE || urgency == UrgencyLevel.CRITICAL_24H)
-    val upcomingReminderCount = if (isCompleted) {
-        0
-    } else {
-        UrgencyAndConflictCalculator.buildEscalatingReminderPlan(item, now).size
+    val upcomingReminderCount = remember(
+        item.id,
+        item.status,
+        item.deadline,
+        item.reminderOffsetsHours,
+        item.customReminderPoints,
+        now
+    ) {
+        if (isCompleted) {
+            0
+        } else {
+            UrgencyAndConflictCalculator.buildEscalatingReminderPlan(item, now).size
+        }
     }
     val isReminderMuted = item.reminderOffsetsHours.isEmpty() && item.customReminderPoints.isEmpty()
 

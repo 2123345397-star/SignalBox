@@ -86,13 +86,17 @@ class XuexitongAssignmentParser {
             "去做作业", "做作业", "查看", "进入", "详情", "提交", "去完成",
             "作业", "作业列表", "首页", "课程", "上一页", "下一页", "全部", "已完成", "未完成", "返回"
         )
+        private val loginPathRegex = Regex("""/(?:v1/)?login(?:[/?#]|$)""")
+        private val jsonResultZeroRegex = Regex(""""result"\s*:\s*0\b""")
+        private val jsonStatusFalseRegex = Regex(""""status"\s*:\s*false\b""")
+        private val inputTagRegex = Regex("""<input\b([^>]+)>""", RegexOption.IGNORE_CASE)
     }
 
     fun isSessionExpiredResponse(body: String, finalUrl: String? = null): Boolean {
         val lowerUrl = finalUrl?.lowercase().orEmpty()
         if (lowerUrl.contains("passport2.chaoxing.com") ||
             lowerUrl.contains("/fanyalogin") ||
-            Regex("""/(?:v1/)?login(?:[/?#]|$)""").containsMatchIn(lowerUrl)
+            loginPathRegex.containsMatchIn(lowerUrl)
         ) {
             return true
         }
@@ -118,8 +122,8 @@ class XuexitongAssignmentParser {
 
         val trimmed = body.trim()
         if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-            val isErrorFlag = Regex(""""result"\s*:\s*0\b""").containsMatchIn(lowerBody) ||
-                Regex(""""status"\s*:\s*false\b""").containsMatchIn(lowerBody)
+            val isErrorFlag = jsonResultZeroRegex.containsMatchIn(lowerBody) ||
+                jsonStatusFalseRegex.containsMatchIn(lowerBody)
             if (isErrorFlag && (body.contains("登录") || lowerBody.contains("login"))) {
                 return true
             }
@@ -512,7 +516,7 @@ class XuexitongAssignmentParser {
         putIfMissing("enc", openAttrs["enc"] ?: openAttrs["workenc"])
 
         // 从 hidden input 提取
-        Regex("""<input\b([^>]+)>""", RegexOption.IGNORE_CASE).findAll(block).forEach { m ->
+        inputTagRegex.findAll(block).forEach { m ->
             val attrs = parseAttributes(m.groupValues[1])
             val keyHint = (attrs["name"] ?: attrs["class"] ?: attrs["id"]).orEmpty().lowercase()
             val value = attrs["value"].orEmpty()
@@ -612,7 +616,7 @@ class XuexitongAssignmentParser {
                 if (id.isNotBlank()) ids.add(id)
             }
         }
-        Regex("""<input\b([^>]+)>""", RegexOption.IGNORE_CASE).findAll(block).forEach { m ->
+        inputTagRegex.findAll(block).forEach { m ->
             val attrs = parseAttributes(m.groupValues[1])
             val keyHint = (attrs["name"] ?: attrs["class"] ?: attrs["id"]).orEmpty().lowercase()
             if (keyHint.contains("courseid")) {

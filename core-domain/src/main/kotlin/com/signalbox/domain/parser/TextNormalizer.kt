@@ -43,6 +43,8 @@ object TextNormalizer {
 
     private val chineseOrdinalRegex = Regex("""第([一二三四五六七八九十两]{1,3})(次|章|讲|节|周|题|个|份)?""")
     private val trailingChineseNumRegex = Regex("""(实验|作业|测验|测试|报告|论文|项目)([一二三四五六七八九十两]{1,3})""")
+    private val arabicOrdinalRegex = Regex("""第(\d+)(次|份|个)""")
+    private val gradeYearRegex = Regex("""\d{2,4}级""")
 
     fun normalizeTitle(raw: String): String {
         if (raw.isBlank()) return ""
@@ -52,7 +54,7 @@ object TextNormalizer {
         for ((from, to) in synonymPairs) {
             text = text.replace(from, to)
         }
-        text = text.replace(Regex("""第(\d+)(次|份|个)"""), "$1")
+        text = text.replace(arabicOrdinalRegex, "$1")
         text = punctuationRegex.replace(text, "")
         return text.lowercase()
     }
@@ -62,7 +64,7 @@ object TextNormalizer {
         var text = raw.trim()
         text = semesterPrefixRegex.replace(text, "")
         text = classBracketRegex.replace(text, "")
-        text = text.replace(Regex("""\d{2,4}级"""), "")
+        text = text.replace(gradeYearRegex, "")
         text = punctuationRegex.replace(text, "")
         text = groupSuffixRegex.replace(text, "")
         return text.lowercase()

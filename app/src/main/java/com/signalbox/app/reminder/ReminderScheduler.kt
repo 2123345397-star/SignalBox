@@ -28,6 +28,7 @@ import com.signalbox.domain.model.SignalStatus
 import com.signalbox.domain.service.UrgencyAndConflictCalculator
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 本地 AlarmManager 逐层递增提醒调度器：
@@ -54,14 +55,18 @@ object ReminderScheduler {
     private const val PREFS_NAME = "signalbox_scheduled_alarms"
     private const val KEY_REGISTERED_REQUEST_CODES = "registered_request_codes"
     private const val KEY_SNOOZE_ENTRIES = "snooze_entries"
+    private const val KEY_CHANNELS_V2_READY = "channels_v2_ready"
+    private const val KEY_LAST_SCHEDULE_SIGNATURE = "last_schedule_signature"
 
-    private const val MAX_SCHEDULED_ALARMS = 64
+    private const val MAX_SCHEDULED_ALARMS = 32
+    private const val GENTLE_ALARM_WINDOW_MS = 15L * 60_000L
     private const val ALARM_REQUEST_BASE = 40_000
     private const val SNOOZE_REQUEST_BASE = 60_000
     private const val GENTLE_NOTIFICATION_BASE = 31_000
     private const val STRONG_NOTIFICATION_BASE = 36_000
 
     private val scheduleLock = Any()
+    private val channelsEnsured = AtomicBoolean(false)
 
     fun canScheduleExactAlarms(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
@@ -114,7 +119,14 @@ object ReminderScheduler {
     }
 
     fun ensureReminderChannels(context: Context) {
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        if (channelsEnsured.get()) return
+        val appContext = context.applicationContext
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_CHANNELS_V2_READY, false)) {
+            channelsEnsured.set(true)
+            return
+        }
+        val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
 
         // 清理旧版硬编码强制震动的通知渠道，确保设置页的「提醒时震动」开关真实生效
         runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_GENTLE_REMINDERS) }
@@ -160,9 +172,13 @@ object ReminderScheduler {
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
 
-        runCatching { manager.createNotificationChannel(gentleChannel) }
-        runCatching { manager.createNotificationChannel(strongChannel) }
-        runCatching { manager.createNotificationChannel(strongPopupChannel) }
+        val gentleOk = runCatching { manager.createNotificationChannel(gentleChannel) }.isSuccess
+        val strongOk = runCatching { manager.createNotificationChannel(strongChannel) }.isSuccess
+        val popupOk = runCatching { manager.createNotificationChannel(strongPopupChannel) }.isSuccess
+        if (gentleOk && strongOk && popupOk) {
+            prefs.edit().putBoolean(KEY_CHANNELS_V2_READY, true).apply()
+            channelsEnsured.set(true)
+        }
     }
 
     fun vibrateOnce(context: Context, durationMs: Long = 180L) {
@@ -234,51 +250,43 @@ object ReminderScheduler {
     fun rescheduleAll(
         context: Context,
         items: List<SignalItem>,
-        now: LocalDateTime = LocalDateTime.now()
+        now: LocalDateTime = LocalDateTime.now(),
+        force: Boolean = false
     ) {
         synchronized(scheduleLock) {
             val appContext = context.applicationContext
             val alarmManager = appContext.getSystemService(AlarmManager::class.java) ?: return
             val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-            val oldCodes = HashSet(prefs.getStringSet(KEY_REGISTERED_REQUEST_CODES, emptySet()).orEmpty())
-            for (rawCode in oldCodes) {
-                val requestCode = rawCode.toIntOrNull() ?: continue
-                cancelAlarmByRequestCode(appContext, alarmManager, requestCode)
-            }
-
             val zoneId = ZoneId.systemDefault()
             val nowMillis = System.currentTimeMillis()
             val canExact = canScheduleExactAlarms(appContext)
+            val bootCount = runCatching {
+                Settings.Global.getInt(appContext.contentResolver, Settings.Global.BOOT_COUNT, -1)
+            }.getOrDefault(-1)
 
-            // 清理已完成/已删除/已过期的小睡闹钟，并为仍有效的 PENDING 小睡重新注册闹钟
             val activePendingIds = items
                 .asSequence()
                 .filter { it.status == SignalStatus.PENDING }
                 .map { it.id }
                 .toSet()
+
             val storedSnoozes = HashSet(prefs.getStringSet(KEY_SNOOZE_ENTRIES, emptySet()).orEmpty())
+            val snoozesToCancel = ArrayList<Int>()
+            val snoozesToSchedule = ArrayList<SnoozeEntry>()
             val retainedSnoozes = HashSet<String>()
             for (entry in storedSnoozes) {
                 val parsed = parseSnoozeEntry(entry) ?: continue
                 if (parsed.signalId !in activePendingIds) {
-                    cancelAlarmByRequestCode(appContext, alarmManager, parsed.requestCode)
+                    snoozesToCancel.add(parsed.requestCode)
                     continue
                 }
                 val triggerMillis = parsed.triggerMillis
                 if (triggerMillis != null) {
                     if (triggerMillis <= nowMillis) {
-                        cancelAlarmByRequestCode(appContext, alarmManager, parsed.requestCode)
+                        snoozesToCancel.add(parsed.requestCode)
                     } else {
-                        val pendingIntent = buildTriggerPendingIntent(
-                            context = appContext,
-                            requestCode = parsed.requestCode,
-                            signalId = parsed.signalId,
-                            intensity = ReminderIntensity.STRONG_ALARM,
-                            reasonLabel = "小睡后再强提醒",
-                            triggerMillis = triggerMillis
-                        )
-                        scheduleAlarmSafely(alarmManager, triggerMillis, pendingIntent, canExact)
+                        snoozesToSchedule.add(parsed)
                         retainedSnoozes.add("${parsed.requestCode}|${parsed.signalId}|$triggerMillis")
                     }
                 } else {
@@ -287,19 +295,71 @@ object ReminderScheduler {
                 }
             }
 
-            val upcoming = items
+            val plannedAlarms = items
                 .asSequence()
                 .flatMap { UrgencyAndConflictCalculator.buildEscalatingReminderPlan(it, now).asSequence() }
                 .sortedBy { it.triggerAt }
                 .take(MAX_SCHEDULED_ALARMS)
+                .mapNotNull { reminder ->
+                    val triggerMillis = reminder.triggerAt.atZone(zoneId).toInstant().toEpochMilli()
+                    if (triggerMillis <= nowMillis) null else (reminder to triggerMillis)
+                }
                 .toList()
 
-            val newCodes = HashSet<String>(upcoming.size)
+            val scheduleSignature = buildString {
+                append("b=").append(bootCount)
+                append("|e=").append(canExact)
+                append("|s=")
+                retainedSnoozes.sorted().forEach { append(it).append(';') }
+                append("|a=")
+                plannedAlarms.forEachIndexed { index, (reminder, triggerMillis) ->
+                    append(ALARM_REQUEST_BASE + index)
+                    append(':').append(reminder.signalId)
+                    append(':').append(reminder.intensity.name)
+                    append(':').append(reminder.hoursBeforeDeadline == null)
+                    append(':').append(reminder.reasonLabel)
+                    append(':').append(triggerMillis)
+                    append(';')
+                }
+            }
 
-            upcoming.forEachIndexed { index, reminder ->
-                val triggerMillis = reminder.triggerAt.atZone(zoneId).toInstant().toEpochMilli()
-                if (triggerMillis <= nowMillis) return@forEachIndexed
+            if (!force &&
+                snoozesToCancel.isEmpty() &&
+                scheduleSignature == prefs.getString(KEY_LAST_SCHEDULE_SIGNATURE, null)
+            ) {
+                return
+            }
 
+            val oldCodes = HashSet(prefs.getStringSet(KEY_REGISTERED_REQUEST_CODES, emptySet()).orEmpty())
+            for (rawCode in oldCodes) {
+                val requestCode = rawCode.toIntOrNull() ?: continue
+                cancelAlarmByRequestCode(appContext, alarmManager, requestCode)
+            }
+            for (requestCode in snoozesToCancel) {
+                cancelAlarmByRequestCode(appContext, alarmManager, requestCode)
+            }
+
+            for (snooze in snoozesToSchedule) {
+                val triggerMillis = snooze.triggerMillis ?: continue
+                val pendingIntent = buildTriggerPendingIntent(
+                    context = appContext,
+                    requestCode = snooze.requestCode,
+                    signalId = snooze.signalId,
+                    intensity = ReminderIntensity.STRONG_ALARM,
+                    reasonLabel = "小睡后再强提醒",
+                    triggerMillis = triggerMillis
+                )
+                scheduleAlarmSafely(
+                    alarmManager = alarmManager,
+                    triggerAtMillis = triggerMillis,
+                    pendingIntent = pendingIntent,
+                    canExact = canExact,
+                    intensity = ReminderIntensity.STRONG_ALARM
+                )
+            }
+
+            val newCodes = HashSet<String>(plannedAlarms.size)
+            plannedAlarms.forEachIndexed { index, (reminder, triggerMillis) ->
                 val requestCode = ALARM_REQUEST_BASE + index
                 val pendingIntent = buildTriggerPendingIntent(
                     context = appContext,
@@ -309,13 +369,21 @@ object ReminderScheduler {
                     reasonLabel = reminder.reasonLabel,
                     triggerMillis = triggerMillis
                 )
-                scheduleAlarmSafely(alarmManager, triggerMillis, pendingIntent, canExact)
+                scheduleAlarmSafely(
+                    alarmManager = alarmManager,
+                    triggerAtMillis = triggerMillis,
+                    pendingIntent = pendingIntent,
+                    canExact = canExact,
+                    intensity = reminder.intensity,
+                    isCustomClockPoint = reminder.hoursBeforeDeadline == null
+                )
                 newCodes.add(requestCode.toString())
             }
 
             prefs.edit()
                 .putStringSet(KEY_REGISTERED_REQUEST_CODES, newCodes)
                 .putStringSet(KEY_SNOOZE_ENTRIES, retainedSnoozes)
+                .putString(KEY_LAST_SCHEDULE_SIGNATURE, scheduleSignature)
                 .apply()
         }
     }
@@ -344,7 +412,8 @@ object ReminderScheduler {
                 alarmManager = alarmManager,
                 triggerAtMillis = triggerMillis,
                 pendingIntent = pendingIntent,
-                canExact = canScheduleExactAlarms(appContext)
+                canExact = canScheduleExactAlarms(appContext),
+                intensity = ReminderIntensity.STRONG_ALARM
             )
 
             val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -354,7 +423,10 @@ object ReminderScheduler {
                 parsed != null && (parsed.signalId == signalId || parsed.requestCode == requestCode)
             }
             entries.add("$requestCode|$signalId|$triggerMillis")
-            prefs.edit().putStringSet(KEY_SNOOZE_ENTRIES, entries).apply()
+            prefs.edit()
+                .putStringSet(KEY_SNOOZE_ENTRIES, entries)
+                .remove(KEY_LAST_SCHEDULE_SIGNATURE)
+                .apply()
         }
     }
 
@@ -372,7 +444,10 @@ object ReminderScheduler {
                 parsed != null && (parsed.signalId == signalId || parsed.requestCode == requestCode)
             }
             if (removed) {
-                prefs.edit().putStringSet(KEY_SNOOZE_ENTRIES, entries).apply()
+                prefs.edit()
+                    .putStringSet(KEY_SNOOZE_ENTRIES, entries)
+                    .remove(KEY_LAST_SCHEDULE_SIGNATURE)
+                    .apply()
             }
         }
     }
@@ -451,9 +526,24 @@ object ReminderScheduler {
         alarmManager: AlarmManager,
         triggerAtMillis: Long,
         pendingIntent: PendingIntent,
-        canExact: Boolean
+        canExact: Boolean,
+        intensity: ReminderIntensity,
+        isCustomClockPoint: Boolean = false
     ) {
-        val scheduledExact = if (canExact) {
+        if (intensity == ReminderIntensity.GENTLE && !isCustomClockPoint) {
+            val windowed = runCatching {
+                alarmManager.setWindow(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    GENTLE_ALARM_WINDOW_MS,
+                    pendingIntent
+                )
+                true
+            }.getOrDefault(false)
+            if (windowed) return
+        }
+
+        val scheduledExact = if (canExact && intensity == ReminderIntensity.STRONG_ALARM) {
             runCatching {
                 alarmManager.setExactAndAllowWhileIdle(
                     AlarmManager.RTC_WAKEUP,

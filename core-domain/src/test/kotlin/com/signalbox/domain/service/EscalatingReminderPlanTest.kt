@@ -190,4 +190,77 @@ class EscalatingReminderPlanTest {
             UrgencyAndConflictCalculator.resolveReminderIntensity(deadline.minusHours(1), deadline, ReminderIntensity.GENTLE)
         )
     }
+
+    @Test
+    fun `nextStateTransitionDelayMillis handles idle states exact transitions and clamping`() {
+        assertNull(UrgencyAndConflictCalculator.nextStateTransitionDelayMillis(emptyList(), now))
+
+        val completedFuture = makeItem(
+            id = "done",
+            deadline = now.plusHours(30),
+            status = SignalStatus.COMPLETED
+        )
+        assertNull(UrgencyAndConflictCalculator.nextStateTransitionDelayMillis(listOf(completedFuture), now))
+
+        val overdueNoReminder = makeItem(
+            id = "overdue",
+            deadline = now.minusHours(2),
+            offsets = listOf(24, 6),
+            customPoints = emptyList()
+        )
+        assertNull(UrgencyAndConflictCalculator.nextStateTransitionDelayMillis(listOf(overdueNoReminder), now))
+
+        val near72h = makeItem(
+            id = "near-72",
+            deadline = now.plusHours(72).plusMinutes(5),
+            offsets = emptyList()
+        )
+        assertEquals(
+            5L * 60_000L,
+            UrgencyAndConflictCalculator.nextStateTransitionDelayMillis(listOf(near72h), now)
+        )
+
+        val near24h = makeItem(
+            id = "near-24",
+            deadline = now.plusHours(24).plusMinutes(2),
+            offsets = emptyList()
+        )
+        assertEquals(
+            2L * 60_000L,
+            UrgencyAndConflictCalculator.nextStateTransitionDelayMillis(listOf(near24h), now)
+        )
+
+        val nearDeadline = makeItem(
+            id = "near-ddl",
+            deadline = now.plusMinutes(3),
+            offsets = emptyList()
+        )
+        assertEquals(
+            3L * 60_000L + 1_000L,
+            UrgencyAndConflictCalculator.nextStateTransitionDelayMillis(listOf(nearDeadline), now)
+        )
+
+        val withCustom = makeItem(
+            id = "custom",
+            deadline = now.plusDays(10),
+            offsets = emptyList(),
+            customPoints = listOf(
+                CustomReminderPoint(triggerAt = now.plusSeconds(45), intensity = ReminderIntensity.GENTLE)
+            )
+        )
+        assertEquals(
+            46_000L,
+            UrgencyAndConflictCalculator.nextStateTransitionDelayMillis(listOf(withCustom), now)
+        )
+
+        val farFuture = makeItem(
+            id = "far",
+            deadline = now.plusDays(10),
+            offsets = listOf(72)
+        )
+        assertEquals(
+            60L * 60_000L,
+            UrgencyAndConflictCalculator.nextStateTransitionDelayMillis(listOf(farFuture), now, maxDelayMillis = 60L * 60_000L)
+        )
+    }
 }

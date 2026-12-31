@@ -16,7 +16,9 @@ import com.signalbox.app.service.NotificationAlertHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -27,6 +29,8 @@ class SignalBoxApp : Application() {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val rescheduleMutex = Mutex()
+    private val debounceLock = Any()
+    private var rescheduleDebounceJob: Job? = null
 
     val database: SignalBoxDatabase by lazy {
         SignalBoxDatabase.create(applicationContext)
@@ -74,21 +78,32 @@ class SignalBoxApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        NotificationAlertHelper.ensureChannels(applicationContext)
-        ReminderScheduler.ensureReminderChannels(applicationContext)
-        triggerReminderReschedule()
-        if (xuexitongCookieStore.hasValidSession()) {
-            XuexitongSyncWorker.schedulePeriodic(applicationContext)
+        appScope.launch {
+            NotificationAlertHelper.ensureChannels(applicationContext)
+            ReminderScheduler.ensureReminderChannels(applicationContext)
+            rescheduleRemindersNow(force = false)
+            XuexitongSyncWorker.ensurePeriodicScheduledIfNeeded(
+                context = applicationContext,
+                hasSession = xuexitongCookieStore.hasStoredEncryptedCookie()
+            )
         }
     }
 
     fun triggerReminderReschedule() {
-        appScope.launch {
-            rescheduleRemindersNow()
+        synchronized(debounceLock) {
+            rescheduleDebounceJob?.cancel()
+            rescheduleDebounceJob = appScope.launch {
+                delay(RESCHEDULE_DEBOUNCE_MS)
+                rescheduleRemindersNow(force = false)
+            }
         }
     }
 
-    suspend fun rescheduleRemindersNow() {
+    suspend fun rescheduleRemindersNow(force: Boolean = false) {
+        synchronized(debounceLock) {
+            rescheduleDebounceJob?.cancel()
+            rescheduleDebounceJob = null
+        }
         withContext(Dispatchers.IO) {
             try {
                 rescheduleMutex.withLock {
@@ -96,7 +111,8 @@ class SignalBoxApp : Application() {
                     ReminderScheduler.rescheduleAll(
                         context = applicationContext,
                         items = allSignals,
-                        now = LocalDateTime.now()
+                        now = LocalDateTime.now(),
+                        force = force
                     )
                 }
             } catch (e: CancellationException) {
@@ -109,5 +125,6 @@ class SignalBoxApp : Application() {
 
     companion object {
         private const val KEY_DEMO_SEEDED = "demo_seeded"
+        private const val RESCHEDULE_DEBOUNCE_MS = 350L
     }
 }

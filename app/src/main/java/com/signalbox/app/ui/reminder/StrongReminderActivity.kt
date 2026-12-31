@@ -60,7 +60,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.signalbox.app.MainActivity
 import com.signalbox.app.SignalBoxApp
 import com.signalbox.app.reminder.ReminderScheduler
@@ -153,7 +156,6 @@ class StrongReminderActivity : ComponentActivity() {
                     WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
             )
         }
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     private fun readExtrasAndLoad(intent: Intent?) {
@@ -309,6 +311,7 @@ class StrongReminderActivity : ComponentActivity() {
     private fun stopAlarmFeedback() {
         activeAlarmTimeoutJob?.cancel()
         activeAlarmTimeoutJob = null
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         runCatching { activeRingtone?.stop() }
         activeRingtone = null
         runCatching { activeVibrator?.cancel() }
@@ -441,7 +444,7 @@ class StrongReminderActivity : ComponentActivity() {
     }
 
     companion object {
-        private const val ALARM_AUTO_STOP_TIMEOUT_MS = 90_000L
+        private const val ALARM_AUTO_STOP_TIMEOUT_MS = 60_000L
 
         fun createIntent(
             context: Context,
@@ -472,11 +475,14 @@ private fun StrongReminderScreen(
     onSnooze15Minutes: () -> Unit,
     onOpenSignalBox: () -> Unit
 ) {
+    val lifecycleOwner = LocalLifecycleOwner.current
     var now by remember { mutableStateOf(LocalDateTime.now()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(30_000L)
-            now = LocalDateTime.now()
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                now = LocalDateTime.now()
+                delay(30_000L)
+            }
         }
     }
 

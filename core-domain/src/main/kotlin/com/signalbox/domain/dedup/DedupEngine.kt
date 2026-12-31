@@ -291,7 +291,11 @@ class DedupEngine(
     }
 
     private fun extractNumbers(text: String): List<String> =
-        Regex("""\d+""").findAll(text).map { it.value }.toList()
+        digitsRegex.findAll(text).map { it.value }.toList()
+
+    companion object {
+        private val digitsRegex = Regex("""\d+""")
+    }
 
     private fun textSimilarity(a: String, b: String): Double {
         if (a.isBlank() || b.isBlank()) return 0.0

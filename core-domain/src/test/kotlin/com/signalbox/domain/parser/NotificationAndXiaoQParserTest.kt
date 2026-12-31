@@ -193,4 +193,33 @@ class NotificationAndXiaoQParserTest {
         assertEquals("计科2401班群", parsedGroup!!.courseOrGroup)
         assertFalse(parsedGroup.title.contains("班长"))
     }
+
+    @Test
+    fun `mightContainSignalKeyword fast prefilter skips chatter and matches relevant cues`() {
+        assertFalse(NotificationTextExtractor.mightContainSignalKeyword("数据结构作业群", "今晚吃什么，食堂走起"))
+        assertFalse(NotificationTextExtractor.mightContainSignalKeyword("室友小明", "好的收到谢谢"))
+        assertTrue(NotificationTextExtractor.mightContainSignalKeyword("[有人@我] 计科2401班群", "看下群文件"))
+        assertTrue(NotificationTextExtractor.mightContainSignalKeyword("计科2401班群", "@全体成员 请尽快查看"))
+        assertTrue(NotificationTextExtractor.mightContainSignalKeyword("计科2401班群", "本周五截止提交"))
+        assertTrue(NotificationTextExtractor.mightContainSignalKeyword("计科2401班群", "明天记得交作业"))
+
+        val samples = listOf(
+            NotificationPayload("com.tencent.mobileqq", "数据结构作业群", extraText = "今晚吃什么，食堂走起", receivedAt = ref),
+            NotificationPayload("com.tencent.mm", "室友小明", extraText = "好的收到谢谢", receivedAt = ref),
+            NotificationPayload("com.tencent.mobileqq", "[有人@我] 计科2401班群", extraText = "看下群文件", receivedAt = ref),
+            NotificationPayload("com.tencent.mobileqq", "计科2401班群", extraText = "@全体成员 请尽快查看", receivedAt = ref),
+            NotificationPayload("com.tencent.mobileqq", "计科2401班群", extraText = "本周五23:59截止提交", receivedAt = ref),
+            NotificationPayload("com.tencent.mobileqq", "计科2401班群", extraText = "明天交作业", receivedAt = ref)
+        )
+        for (sample in samples) {
+            val extracted = extractor.extract(sample)
+            val prefilter = NotificationTextExtractor.mightContainSignalKeyword(
+                sample.title,
+                sample.extraBigText ?: sample.extraText.orEmpty()
+            )
+            if (extracted.isRelevantSignal) {
+                assertTrue(prefilter, "Prefilter must never drop a relevant notification: ${sample.title} / ${sample.extraText}")
+            }
+        }
+    }
 }

@@ -14,6 +14,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.signalbox.app.MainActivity
 import com.signalbox.domain.model.SignalItem
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class NotificationLaunchAction(
     val action: String,
@@ -34,8 +35,10 @@ object NotificationAlertHelper {
 
     private const val TRUNCATION_NOTIFY_BASE_ID = 21_000
     private const val SUSPECTED_UPDATE_NOTIFY_ID = 26_001
+    private val channelsEnsured = AtomicBoolean(false)
 
     fun ensureChannels(context: Context) {
+        if (channelsEnsured.get()) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val channel = NotificationChannel(
             CHANNEL_CAPTURE_ALERTS,
@@ -44,7 +47,9 @@ object NotificationAlertHelper {
         ).apply {
             description = "捕获到疑似截断或存在时间/要求变更的群通知时，发送本地轻提醒"
         }
-        runCatching { manager.createNotificationChannel(channel) }
+        if (runCatching { manager.createNotificationChannel(channel) }.isSuccess) {
+            channelsEnsured.set(true)
+        }
     }
 
     fun canPostNotifications(context: Context): Boolean {

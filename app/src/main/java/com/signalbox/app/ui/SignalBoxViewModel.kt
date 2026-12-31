@@ -34,6 +34,7 @@ import com.signalbox.domain.service.UpdateCheckOutcome
 import com.signalbox.domain.service.UrgencyAndConflictCalculator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -43,7 +44,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -144,6 +150,23 @@ private data class LocalControlsState(
     val feedbackMessage: String? = null
 )
 
+private data class ConflictsSnapshot(
+    val allSignals: List<SignalItem>,
+    val conflictIds: Set<String>,
+    val conflictDescriptions: Map<String, String>
+)
+
+private data class DerivedDashboardState(
+    val allSignals: List<SignalItem>,
+    val visibleSignals: List<SignalItem>,
+    val currentNow: LocalDateTime,
+    val conflictIds: Set<String>,
+    val conflictDescriptions: Map<String, String>,
+    val suspectedUpdates: List<PendingMergeItemUi>,
+    val pendingConfirms: List<PendingMergeItemUi>
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
 class SignalBoxViewModel(
     private val repository: SignalRepository,
     private val xuexitongCookieStore: XuexitongCookieStore,
@@ -151,6 +174,8 @@ class SignalBoxViewModel(
     private val xuexitongSyncClient: XuexitongSyncClient = XuexitongSyncClient(),
     private val scheduleXuexitongSync: () -> Unit = {},
     private val cancelXuexitongSync: () -> Unit = {},
+    private val isAutoUpdateThrottled: () -> Boolean = { false },
+    private val markAutoUpdateChecked: () -> Unit = {},
     private val xiaoQBatchParser: XiaoQBatchParser = XiaoQBatchParser(),
     private val qqTxtExportParser: QqTxtExportParser = QqTxtExportParser(),
     private val signalTextParser: SignalTextParser = SignalTextParser()
@@ -166,41 +191,62 @@ class SignalBoxViewModel(
     private var largeImportFullText: String? = null
     private var hasTriggeredAutoUpdateCheck: Boolean = false
 
-    private val tickerFlow: Flow<LocalDateTime> = flow {
-        while (currentCoroutineContext().isActive) {
-            emit(LocalDateTime.now())
-            delay(60_000L)
-        }
-    }
+    private val signalsFlow: Flow<List<SignalItem>> = repository.observeSignals()
+        .shareIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000, replayExpirationMillis = 0L),
+            replay = 1
+        )
 
-    private val controlsWithNaming: Flow<Pair<LocalControlsState, AssignmentNamingProfile>> =
-        combine(controls, assignmentNamingStore.profileState) { ctrl, profile ->
-            ctrl to profile
+    private val conflictsFlow: Flow<ConflictsSnapshot> = signalsFlow
+        .map { allSignals ->
+            val conflicts = UrgencyAndConflictCalculator.detectConflicts(allSignals)
+            val conflictIds = conflicts.flatMap { it.signalIds }.toSet()
+            val conflictDescMap = buildMap<String, String> {
+                for (conflict in conflicts) {
+                    for (signalId in conflict.signalIds) {
+                        val prev = this[signalId]
+                        this[signalId] = if (prev == null) conflict.description else "$prev；${conflict.description}"
+                    }
+                }
+            }
+            ConflictsSnapshot(
+                allSignals = allSignals,
+                conflictIds = conflictIds,
+                conflictDescriptions = conflictDescMap
+            )
         }
+        .flowOn(Dispatchers.Default)
 
-    val uiState: StateFlow<SignalBoxUiState> = combine(
-        repository.observeSignals(),
-        repository.observePendingMerges(),
-        controlsWithNaming,
-        xuexitongCookieStore.sessionState,
-        tickerFlow
-    ) { allSignals, pendingRecords, (ctrl, namingProfile), sessionState, now ->
-        val conflicts = UrgencyAndConflictCalculator.detectConflicts(allSignals)
-        val conflictIds = conflicts.flatMap { it.signalIds }.toSet()
-        val conflictDescMap = buildMap<String, String> {
-            for (conflict in conflicts) {
-                for (signalId in conflict.signalIds) {
-                    val prev = this[signalId]
-                    this[signalId] = if (prev == null) conflict.description else "$prev；${conflict.description}"
+    private val adaptiveTickerFlow: Flow<LocalDateTime> = signalsFlow
+        .flatMapLatest { allSignals ->
+            flow {
+                while (currentCoroutineContext().isActive) {
+                    val now = LocalDateTime.now()
+                    emit(now)
+                    val nextDelayMs = UrgencyAndConflictCalculator.nextStateTransitionDelayMillis(allSignals, now)
+                        ?: break
+                    delay(nextDelayMs)
                 }
             }
         }
 
+    private val filterAndCompletedFlow: Flow<Pair<SourceFilter, Boolean>> = controls
+        .map { it.selectedFilter to it.showCompleted }
+        .distinctUntilChanged()
+
+    private val derivedDashboardFlow: Flow<DerivedDashboardState> = combine(
+        conflictsFlow,
+        repository.observePendingMerges(),
+        filterAndCompletedFlow,
+        adaptiveTickerFlow
+    ) { conflictsSnapshot, pendingRecords, (selectedFilter, showCompleted), now ->
+        val allSignals = conflictsSnapshot.allSignals
         val filtered = allSignals.filter { item ->
-            val matchSource = ctrl.selectedFilter.source == null ||
-                ctrl.selectedFilter.source in item.sources ||
-                item.primarySource == ctrl.selectedFilter.source
-            val matchStatus = ctrl.showCompleted || item.status == SignalStatus.PENDING
+            val matchSource = selectedFilter.source == null ||
+                selectedFilter.source in item.sources ||
+                item.primarySource == selectedFilter.source
+            val matchStatus = showCompleted || item.status == SignalStatus.PENDING
             matchSource && matchStatus
         }
         val sortedVisible = UrgencyAndConflictCalculator.sortByUrgency(filtered, now)
@@ -213,16 +259,33 @@ class SignalBoxViewModel(
             .filter { it.decision == DedupDecision.PENDING_CONFIRM }
             .map { PendingMergeItemUi(record = it, existingItem = signalById[it.existingSignalId]) }
 
-        SignalBoxUiState(
+        DerivedDashboardState(
             allSignals = allSignals,
             visibleSignals = sortedVisible,
             currentNow = now,
+            conflictIds = conflictsSnapshot.conflictIds,
+            conflictDescriptions = conflictsSnapshot.conflictDescriptions,
+            suspectedUpdates = suspectedUpdates,
+            pendingConfirms = pendingConfirms
+        )
+    }.flowOn(Dispatchers.Default)
+
+    val uiState: StateFlow<SignalBoxUiState> = combine(
+        derivedDashboardFlow,
+        controls,
+        assignmentNamingStore.profileState,
+        xuexitongCookieStore.sessionState
+    ) { dashboard, ctrl, namingProfile, sessionState ->
+        SignalBoxUiState(
+            allSignals = dashboard.allSignals,
+            visibleSignals = dashboard.visibleSignals,
+            currentNow = dashboard.currentNow,
             selectedFilter = ctrl.selectedFilter,
             showCompleted = ctrl.showCompleted,
-            conflictIds = conflictIds,
-            conflictDescriptions = conflictDescMap,
-            suspectedUpdates = suspectedUpdates,
-            pendingConfirms = pendingConfirms,
+            conflictIds = dashboard.conflictIds,
+            conflictDescriptions = dashboard.conflictDescriptions,
+            suspectedUpdates = dashboard.suspectedUpdates,
+            pendingConfirms = dashboard.pendingConfirms,
             importRawText = ctrl.importRawText,
             importCourseHint = ctrl.importCourseHint,
             singleImportSource = ctrl.singleImportSource,
@@ -715,7 +778,7 @@ class SignalBoxViewModel(
     }
 
     fun checkForUpdate(manual: Boolean) {
-        if (!manual && hasTriggeredAutoUpdateCheck) return
+        if (!manual && (hasTriggeredAutoUpdateCheck || isAutoUpdateThrottled())) return
         val current = _updateUiState.value
         if (current.isChecking || current.isDownloading) return
         if (!manual) {
@@ -727,6 +790,9 @@ class SignalBoxViewModel(
             try {
                 val result = AppUpdateManager.checkForUpdate()
                 result.onSuccess { outcome ->
+                    if (!manual) {
+                        markAutoUpdateChecked()
+                    }
                     when (outcome) {
                         is UpdateCheckOutcome.UpdateAvailable -> {
                             _updateUiState.update { state ->
@@ -1091,7 +1157,9 @@ class SignalBoxViewModel(
             assignmentNamingStore: AssignmentNamingStore,
             xuexitongSyncClient: XuexitongSyncClient = XuexitongSyncClient(),
             scheduleXuexitongSync: () -> Unit = {},
-            cancelXuexitongSync: () -> Unit = {}
+            cancelXuexitongSync: () -> Unit = {},
+            isAutoUpdateThrottled: () -> Boolean = { false },
+            markAutoUpdateChecked: () -> Unit = {}
         ): ViewModelProvider.Factory {
             return object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
@@ -1105,7 +1173,9 @@ class SignalBoxViewModel(
                         assignmentNamingStore = assignmentNamingStore,
                         xuexitongSyncClient = xuexitongSyncClient,
                         scheduleXuexitongSync = scheduleXuexitongSync,
-                        cancelXuexitongSync = cancelXuexitongSync
+                        cancelXuexitongSync = cancelXuexitongSync,
+                        isAutoUpdateThrottled = isAutoUpdateThrottled,
+                        markAutoUpdateChecked = markAutoUpdateChecked
                     ) as T
                 }
             }
