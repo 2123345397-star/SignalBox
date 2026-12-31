@@ -22,7 +22,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -140,16 +139,13 @@ fun ReminderConfigDialog(
             dismissOnClickOutside = false
         )
     ) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = SignalBoxPalette.CanvasBackground
-        ) {
+        AppleFrostedBackdrop(Modifier.fillMaxSize()) {
             Scaffold(
-                containerColor = SignalBoxPalette.CanvasBackground,
+                containerColor = Color.Transparent,
                 topBar = {
                     TopAppBar(
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = SignalBoxPalette.CanvasBackground,
+                            containerColor = SignalBoxPalette.GlassMutedSurface,
                             titleContentColor = SignalBoxPalette.InkPrimary
                         ),
                         title = {
@@ -196,7 +192,7 @@ fun ReminderConfigDialog(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = SignalBoxPalette.InkSecondary
                             )
-                            Button(
+                            SpringButton(
                                 onClick = { onSave(selectedOffsets, customPoints) },
                                 enabled = !isSaving,
                                 shape = RoundedCornerShape(14.dp),
@@ -420,7 +416,7 @@ fun ReminderConfigDialog(
                                     placeholder = { Text("如：36 或 4") },
                                     isError = customOffsetError != null
                                 )
-                                Button(
+                                SpringButton(
                                     onClick = {
                                         val parsed = customOffsetInput.trim().toIntOrNull()
                                         if (parsed == null || parsed !in 1..720) {

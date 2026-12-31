@@ -1,27 +1,33 @@
 package com.signalbox.app.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.*
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -35,11 +41,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.signalbox.app.data.xuexitong.XuexitongSyncClient
+import com.signalbox.app.ui.theme.LocalReducedMotion
 import com.signalbox.app.ui.theme.SignalBoxPalette
 import com.signalbox.domain.model.SignalItem
 import com.signalbox.domain.model.SignalStatus
@@ -127,128 +140,41 @@ fun SignalCard(
         else -> Color.White.copy(alpha = 0.88f)
     }
 
-    val cardContent: @Composable ColumnScope.() -> Unit = {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 15.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    UrgencyPill(isCompleted = isCompleted, urgency = urgency)
-                    val groupLabel = item.courseOrGroup.ifBlank { item.type.displayName }
-                    Text(
-                        text = groupLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = SignalBoxPalette.InkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (item.courseOrGroup.isNotBlank()) {
-                        Text(
-                            text = "· ${item.type.displayName}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SignalBoxPalette.InkMuted,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                val sourceLabel = if (item.sources.size >= 3) {
-                    val topTwo = item.sources.take(2).joinToString("+") { it.displayName }
-                    "$topTwo 等${item.sources.size}源"
-                } else {
-                    item.sources.joinToString(" + ") { it.displayName }
-                }
+    val reduced = LocalReducedMotion.current
+    val cardPress = remember { MutableInteractionSource() }
+    val arrow by animateFloatAsState(if (expanded) 180f else 0f,
+        if (reduced) snap() else spring(0.68f, 510f), label = "details")
+    Card(
+        onClick = onOpenHomework ?: { expanded = !expanded },
+        interactionSource = cardPress,
+        modifier = modifier.fillMaxWidth().springPress(cardPress, depth = 0.018f),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isCompleted) 0.dp else 1.dp),
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Column(Modifier.padding(start = 16.dp, top = 14.dp, end = 12.dp, bottom = 6.dp)) {
+            val largeType = LocalDensity.current.fontScale > 1.25f
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                UrgencyPill(isCompleted, urgency)
+                if (largeType) Spacer(Modifier.weight(1f)) else CourseName(item, Modifier.weight(1f))
                 SourceTagPill(
-                    label = sourceLabel,
+                    label = item.sources.joinToString(" + ") { it.displayName },
                     isMultiSource = item.sources.size > 1
                 )
             }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Checkbox(
-                    checked = isCompleted,
-                    onCheckedChange = { onToggleComplete() },
-                    colors = CheckboxDefaults.colors(
-                        checkedColor = MaterialTheme.colorScheme.primary,
-                        uncheckedColor = SignalBoxPalette.InkMuted.copy(alpha = 0.6f)
-                    )
+            if (largeType) CourseName(item, Modifier.padding(top = 6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    item.title, Modifier.weight(1f).padding(vertical = 8.dp),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    textDecoration = if (isCompleted) TextDecoration.LineThrough else TextDecoration.None,
+                    color = if (isCompleted) SignalBoxPalette.InkMuted else SignalBoxPalette.InkPrimary
                 )
-                Spacer(modifier = Modifier.width(2.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        textDecoration = if (isCompleted) TextDecoration.LineThrough else TextDecoration.None,
-                        color = if (isCompleted) {
-                            SignalBoxPalette.InkMuted
-                        } else {
-                            SignalBoxPalette.InkPrimary
-                        }
-                    )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = "截止：${formatSignalDeadline(item, now)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = if (isHighUrgency) FontWeight.Medium else FontWeight.Normal,
-                        color = if (isHighUrgency) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            SignalBoxPalette.InkSecondary
-                        }
-                    )
-                }
+                CompletionButton(item.title, isCompleted, onToggleComplete)
             }
-
-            if (!item.submissionInfo.isEmpty) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = SignalBoxPalette.CardMutedSurface,
-                    border = BorderStroke(1.dp, SignalBoxPalette.CardBorder.copy(alpha = 0.7f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        val methodPart = buildList {
-                            item.submissionInfo.method?.takeIf { it.isNotBlank() }?.let { add(it) }
-                            item.submissionInfo.target?.takeIf { it.isNotBlank() }?.let { add(it) }
-                        }.joinToString(" · ")
-                        if (methodPart.isNotBlank()) {
-                            Text(
-                                text = "提交方式：$methodPart",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SignalBoxPalette.InkSecondary
-                            )
-                        }
-                        item.submissionInfo.namingTemplate?.takeIf { it.isNotBlank() }?.let { naming ->
-                            Text(
-                                text = "命名要求：$naming",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SignalBoxPalette.InkSecondary
-                            )
-                        }
-                    }
-                }
-            }
-
             if (hasConflict && !isCompleted) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Surface(
@@ -269,7 +195,7 @@ fun SignalCard(
                                 .background(MaterialTheme.colorScheme.error)
                         )
                         Text(
-                            text = "DDL 撞车标红 · ${conflictDescription ?: "与同日或跨午夜 6 小时内其他待办临近"}",
+                            text = "时间冲突 · ${conflictDescription ?: "与同日或跨午夜 6 小时内其他待办临近"}",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onErrorContainer
@@ -312,153 +238,132 @@ fun SignalCard(
                 }
             }
 
-            val summaryText = (item.summary.takeIf { it.isNotBlank() } ?: item.rawContent.take(60)).trim()
-            if (summaryText.isNotEmpty() && !expanded) {
-                Spacer(modifier = Modifier.height(8.dp))
+            val deadlineInk = if (isHighUrgency) MaterialTheme.colorScheme.error else SignalBoxPalette.InkSecondary
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                SignalIcon(Glyph.CLOCK, Modifier.size(16.dp), deadlineInk)
                 Text(
-                    text = summaryText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SignalBoxPalette.InkMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
+                    formatSignalDeadline(item, now), Modifier.weight(1f).padding(horizontal = 6.dp),
+                    style = MaterialTheme.typography.labelLarge, color = deadlineInk
                 )
-            }
-
-            AnimatedVisibility(visible = expanded) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = SignalBoxPalette.GlassMutedSurface,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.72f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "智能整理内容",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = summaryText.ifBlank { item.title },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SignalBoxPalette.InkPrimary
-                        )
-                        val rawClean = item.rawContent.trim()
-                        if (rawClean.isNotBlank() && rawClean != summaryText) {
-                            Text(
-                                text = "原始消息：$rawClean",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SignalBoxPalette.InkSecondary
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (onOpenHomework != null) {
-                    TextButton(
-                        onClick = onOpenHomework,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = "去作业",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-                TextButton(
-                    onClick = { expanded = !expanded },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = if (expanded) "收起" else "详情",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = SignalBoxPalette.InkSecondary,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-                TextButton(
-                    onClick = onOpenNamingTool,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = "命名",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
                 val reminderLabel = when {
                     isReminderMuted -> "已静音"
                     upcomingReminderCount > 0 -> "提醒 · $upcomingReminderCount"
                     else -> "提醒"
                 }
-                TextButton(
-                    onClick = onConfigureReminders,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = reminderLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = if (!isCompleted && upcomingReminderCount > 0) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            SignalBoxPalette.InkMuted
-                        },
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                TextButton(onClick = onConfigureReminders, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                    Text(reminderLabel, style = MaterialTheme.typography.labelMedium)
                 }
-                TextButton(
-                    onClick = onDelete,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                Row(
+                    Modifier.clip(CircleShape).springClick { expanded = !expanded }
+                        .heightIn(min = 48.dp).padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Text(if (expanded) "收起" else "详情", style = MaterialTheme.typography.labelMedium,
+                        color = SignalBoxPalette.InkSecondary)
+                    SignalIcon(Glyph.DOWN, Modifier.size(16.dp).graphicsLayer { rotationZ = arrow })
+                }
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = if (reduced) EnterTransition.None else
+                    expandVertically(spring(0.8f, 460f), expandFrom = Alignment.Top) + fadeIn(),
+                exit = if (reduced) ExitTransition.None else
+                    shrinkVertically(spring(0.95f, 650f), shrinkTowards = Alignment.Top) + fadeOut()
+            ) {
+                Column(Modifier.padding(end = 4.dp)) {
+                    HorizontalDivider(color = SignalBoxPalette.CardBorder)
+                    Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "删除",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = SignalBoxPalette.InkMuted,
-                        maxLines = 1,
-                        softWrap = false
+                        listOf(item.type.displayName, item.courseOrGroup,
+                            item.sources.joinToString(" + ") { it.displayName })
+                            .filter { it.isNotBlank() }.joinToString(" · "),
+                        style = MaterialTheme.typography.labelMedium, color = SignalBoxPalette.InkSecondary
                     )
+                    listOf(item.summary, item.rawContent).map { it.trim() }
+                        .filter { it.isNotBlank() && it != item.title }.distinct().forEach {
+                            Text(it, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyMedium,
+                                color = SignalBoxPalette.InkPrimary)
+                        }
+                    if (!item.submissionInfo.isEmpty) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = SignalBoxPalette.CardMutedSurface,
+                            border = BorderStroke(1.dp, SignalBoxPalette.CardBorder.copy(alpha = 0.7f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                val methodPart = buildList {
+                                    item.submissionInfo.method?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                    item.submissionInfo.target?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                }.joinToString(" · ")
+                                if (methodPart.isNotBlank()) {
+                                    Text(
+                                        text = "提交方式：$methodPart",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SignalBoxPalette.InkSecondary
+                                    )
+                                }
+                                item.submissionInfo.namingTemplate?.takeIf { it.isNotBlank() }?.let { naming ->
+                                    Text(
+                                        text = "命名要求：$naming",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SignalBoxPalette.InkSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(onClick = onOpenNamingTool) { Text("命名") }
+                        if (onOpenHomework != null) TextButton(onClick = onOpenHomework) { Text("去作业") }
+                        TextButton(onClick = onDelete) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                    }
                 }
             }
         }
     }
+}
 
-    val cardClickAction: () -> Unit = onOpenHomework ?: { expanded = !expanded }
-    Card(
-        onClick = cardClickAction,
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = containerColor),
-        elevation = CardDefaults.cardElevation(
-            defaultElevation = if (isCompleted) 0.dp else 1.dp
-        ),
-        border = BorderStroke(1.dp, borderColor),
-        content = cardContent
+@Composable
+private fun CourseName(item: SignalItem, modifier: Modifier) {
+    Text(
+        item.courseOrGroup.ifBlank { item.type.displayName },
+        modifier = modifier,
+        style = MaterialTheme.typography.labelMedium,
+        color = SignalBoxPalette.InkSecondary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
     )
+}
+
+@Composable
+private fun CompletionButton(title: String, checked: Boolean, onToggle: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val reduced = LocalReducedMotion.current
+    val progress by animateFloatAsState(if (checked) 1f else 0f,
+        if (reduced) snap() else spring(0.55f, 500f), label = "checkmark")
+    val accent = SignalBoxPalette.StatusConnected
+    Box(
+        Modifier.size(48.dp).clip(CircleShape).semantics { contentDescription = title }
+            .springPress(source, 0.12f)
+            .toggleable(checked, source, null, role = Role.Checkbox) { onToggle() },
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            Modifier.size(26.dp)
+                .border(1.6.dp, if (checked) accent else SignalBoxPalette.InkMuted, CircleShape)
+                .graphicsLayer {
+                    scaleX = progress.coerceAtLeast(0f)
+                    scaleY = scaleX
+                }
+                .background(accent, CircleShape), contentAlignment = Alignment.Center
+        ) { SignalIcon(Glyph.CHECK, Modifier.size(19.dp), Color.White) }
+    }
 }
 
 @Composable

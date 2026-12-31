@@ -13,7 +13,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,7 +27,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -71,11 +69,11 @@ import com.signalbox.app.data.local.ReminderDeliveryMode
 import com.signalbox.app.data.local.ReminderPreferences
 import com.signalbox.app.data.local.StudyAssistantSettings
 import com.signalbox.app.reminder.ReminderScheduler
-import com.signalbox.app.util.NotificationPermissionHelper
 import com.signalbox.app.ui.theme.SignalBoxPalette
+import com.signalbox.app.util.NotificationPermissionHelper
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 
 private data class RingtoneOption(
     val title: String,
@@ -106,11 +104,10 @@ fun StudyAssistantSettingsDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val isDark = isSystemInDarkTheme()
-    val cardBg = if (isDark) Color(0xBD1E2533) else Color(0xCCFFFFFF)
-    val cardBorder = if (isDark) Color(0x38FFFFFF) else Color(0xEBFFFFFF)
-    val tipBg = if (isDark) Color(0x881E2E52) else Color(0xB8EEF4FF)
-    val tipFg = if (isDark) Color(0xFFDCE6FF) else Color(0xFF1E3784)
+    val cardBg = Color(0xCCFFFFFF)
+    val cardBorder = Color(0xEBFFFFFF)
+    val tipBg = Color(0xB8EEF4FF)
+    val tipFg = Color(0xFF1E3784)
 
     var defaultMode by remember(settings) { mutableStateOf(settings.defaultMode) }
     var ballSize by remember(settings) { mutableStateOf(settings.ballSize) }
@@ -220,13 +217,13 @@ fun StudyAssistantSettingsDialog(
             dismissOnClickOutside = false
         )
     ) {
-        AppleFrostedBackdrop(modifier = Modifier.fillMaxSize(), darkTheme = isDark) {
+        AppleFrostedBackdrop(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = if (isDark) Color(0x88141A24) else Color(0x88F4F7FC)
+                        containerColor = Color(0x88F4F7FC)
                     ),
                     title = { Text("设置", fontWeight = FontWeight.SemiBold) },
                     navigationIcon = {
@@ -238,7 +235,7 @@ fun StudyAssistantSettingsDialog(
                         ) { Text("取消") }
                     },
                     actions = {
-                        Button(
+                        SpringButton(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.padding(end = 10.dp),
                             onClick = {
@@ -303,7 +300,7 @@ fun StudyAssistantSettingsDialog(
                                     if (listenerEnabled && guardStatus.isKeepAliveAndAlertReady) {
                                         "查看通知保活与 ${guardStatus.romVendor.displayName} 设置"
                                     } else {
-                                        "一键配置通知监听与保活引导"
+                                        "一键配置通知与后台运行"
                                     }
                                 )
                             }
