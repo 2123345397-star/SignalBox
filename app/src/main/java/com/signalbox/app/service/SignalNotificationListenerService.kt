@@ -72,27 +72,28 @@ class SignalNotificationListenerService : NotificationListenerService() {
         if (NotificationTextExtractor.isPlaceholderOnly(probeBody) && !title.contains("@")) {
             return
         }
+        if (!NotificationTextExtractor.mightContainSignalKeyword(title, probeBody)) {
+            return
+        }
 
-        // 在创建 LocalDateTime 与运行正则解析前，先按轻量哈希滑窗防抖，拦截高频刷屏与重复刷新
+        // 仅对命中候选关键词的通知做滑窗防抖，避免日常闲聊污染缓存与争用锁
         val rawDebounceKey = "$packageName|${title.hashCode()}|${probeBody.hashCode()}"
         val nowElapsedMs = SystemClock.elapsedRealtime()
         if (isDuplicateWithinWindow(rawDebounceKey, nowElapsedMs)) {
             return
         }
 
-        val payload = NotificationPayload(
-            packageName = packageName,
-            title = title,
-            extraBigText = bigText,
-            extraMessages = messages,
-            extraText = normalText,
-            receivedAt = LocalDateTime.now()
-        )
-
-        val signalItem = signalTextParser.parseNotification(payload) ?: return
-
         serviceScope.launch {
             try {
+                val payload = NotificationPayload(
+                    packageName = packageName,
+                    title = title,
+                    extraBigText = bigText,
+                    extraMessages = messages,
+                    extraText = normalText,
+                    receivedAt = LocalDateTime.now()
+                )
+                val signalItem = signalTextParser.parseNotification(payload) ?: return@launch
                 val app = application as? SignalBoxApp ?: return@launch
                 val summary = app.repository.importSignals(listOf(signalItem))
                 if (signalItem.isTruncatedSuspected) {

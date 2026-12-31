@@ -37,7 +37,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.signalbox.app.BuildConfig
 import com.signalbox.app.SharedImportPayload
 import com.signalbox.app.SignalBoxApp
@@ -127,15 +127,15 @@ fun SignalBoxHomeScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val updateUiState by viewModel.updateUiState.collectAsState()
+    val updateUiState by viewModel.updateUiState.collectAsStateWithLifecycle()
     val app = context.applicationContext as SignalBoxApp
-    val studyAssistantSettings by app.studyAssistantStore.settingsState.collectAsState()
-    val studyHistoryEntries by app.studyHistoryStore.historyState.collectAsState()
-    val reminderPreferences by app.reminderPreferencesStore.settingsState.collectAsState()
+    val studyAssistantSettings by app.studyAssistantStore.settingsState.collectAsStateWithLifecycle()
+    val studyHistoryEntries by app.studyHistoryStore.historyState.collectAsStateWithLifecycle()
+    val reminderPreferences by app.reminderPreferencesStore.settingsState.collectAsStateWithLifecycle()
 
     var showImportSheet by remember { mutableStateOf(false) }
     var showQuickAddDialog by remember { mutableStateOf(false) }
@@ -528,48 +528,46 @@ fun SignalBoxHomeScreen(
                     }
                 }
             } else {
-                itemsIndexed(uiState.visibleSignals, key = { _, it -> it.id }) { idx, item ->
-                    StaggeredSpringItem(index = idx) {
-                        ScrollDrivenRevealCard(
-                            itemKey = item.id,
-                            listState = listState,
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        ) {
-                            val homeworkUrl = remember(item.id, item.status, item.submissionInfo.target) {
-                                extractXuexitongHomeworkUrl(item)
-                            }
-                            SignalCard(
-                                item = item,
-                                now = uiState.currentNow,
-                                hasConflict = item.id in uiState.conflictIds,
-                                conflictDescription = uiState.conflictDescriptions[item.id],
-                                onToggleComplete = { viewModel.toggleSignalCompleted(item.id) },
-                                onDelete = { viewModel.deleteSignal(item.id) },
-                                onFixTruncation = {
-                                    cancelSharedOcr()
-                                    viewModel.clearImportDraft()
-                                    viewModel.updateImportCourseHint(item.courseOrGroup)
-                                    if (item.primarySource == SignalSource.QQ || item.primarySource == SignalSource.WECHAT) {
-                                        viewModel.updateSingleImportSource(item.primarySource)
-                                    }
-                                    showImportSheet = true
-                                },
-                                onConfigureReminders = {
-                                    reminderConfigTargetId = item.id
-                                },
-                                onOpenNamingTool = {
-                                    namingTargetSignalId = item.id
-                                    showNamingDialog = true
-                                },
-                                onOpenHomework = homeworkUrl?.let { targetUrl ->
-                                    {
-                                        xuexitongBrowseMode = true
-                                        xuexitongInitialBrowseUrl = targetUrl
-                                        showXuexitongLoginDialog = true
-                                    }
-                                }
-                            )
+                itemsIndexed(uiState.visibleSignals, key = { _, it -> it.id }) { _, item ->
+                    ScrollDrivenRevealCard(
+                        itemKey = item.id,
+                        listState = listState,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    ) {
+                        val homeworkUrl = remember(item.id, item.status, item.submissionInfo.target) {
+                            extractXuexitongHomeworkUrl(item)
                         }
+                        SignalCard(
+                            item = item,
+                            now = uiState.currentNow,
+                            hasConflict = item.id in uiState.conflictIds,
+                            conflictDescription = uiState.conflictDescriptions[item.id],
+                            onToggleComplete = { viewModel.toggleSignalCompleted(item.id) },
+                            onDelete = { viewModel.deleteSignal(item.id) },
+                            onFixTruncation = {
+                                cancelSharedOcr()
+                                viewModel.clearImportDraft()
+                                viewModel.updateImportCourseHint(item.courseOrGroup)
+                                if (item.primarySource == SignalSource.QQ || item.primarySource == SignalSource.WECHAT) {
+                                    viewModel.updateSingleImportSource(item.primarySource)
+                                }
+                                showImportSheet = true
+                            },
+                            onConfigureReminders = {
+                                reminderConfigTargetId = item.id
+                            },
+                            onOpenNamingTool = {
+                                namingTargetSignalId = item.id
+                                showNamingDialog = true
+                            },
+                            onOpenHomework = homeworkUrl?.let { targetUrl ->
+                                {
+                                    xuexitongBrowseMode = true
+                                    xuexitongInitialBrowseUrl = targetUrl
+                                    showXuexitongLoginDialog = true
+                                }
+                            }
+                        )
                     }
                 }
             }

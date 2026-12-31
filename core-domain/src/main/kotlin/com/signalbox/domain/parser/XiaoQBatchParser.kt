@@ -121,15 +121,21 @@ class XiaoQBatchParser {
     }
 
     private fun inferCourseFromTitle(title: String): String {
-        val bracketMatch = Regex("""^[【\[]([^】\]]{2,16})[】\]]""").find(title)
+        val bracketMatch = bracketCourseRegex.find(title)
         if (bracketMatch != null) return bracketMatch.groupValues[1].trim()
 
-        val prefixMatch = Regex("""^([\u4e00-\u9fa5A-Za-z0-9]{2,10}?)(第?[一二三四五六七八九十\d]+[次章讲节]?|期中|期末)?(实验|作业|测验|考试|报告|论文)""").find(title)
+        val prefixMatch = titleCoursePrefixRegex.find(title)
         return prefixMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
     }
 
     private fun extractEmail(text: String): String? {
-        return Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""").find(text)?.value
+        return emailRegex.find(text)?.value
+    }
+
+    companion object {
+        private val bracketCourseRegex = Regex("""^[【\[]([^】\]]{2,16})[】\]]""")
+        private val titleCoursePrefixRegex = Regex("""^([\u4e00-\u9fa5A-Za-z0-9]{2,10}?)(第?[一二三四五六七八九十\d]+[次章讲节]?|期中|期末)?(实验|作业|测验|考试|报告|论文)""")
+        private val emailRegex = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""")
     }
 
     private fun buildSummary(

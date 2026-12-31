@@ -6,6 +6,7 @@ import com.signalbox.domain.model.ScheduledReminder
 import com.signalbox.domain.model.SignalItem
 import com.signalbox.domain.model.SignalStatus
 import com.signalbox.domain.model.UrgencyLevel
+import java.time.Duration
 import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
 
@@ -236,6 +237,51 @@ object UrgencyAndConflictCalculator {
         }
 
         return conflicts
+    }
+
+    /**
+     * 计算下一次会影响界面紧急度、倒计时状态或跨年日期格式的切换延迟（毫秒）。
+     * 若无任何待办存在未来状态切换点（例如全部已完成或已逾期且无未来自定义提醒），返回 null 供 UI 时钟休眠。
+     */
+    fun nextStateTransitionDelayMillis(
+        items: List<SignalItem>,
+        now: LocalDateTime,
+        maxDelayMillis: Long = 60L * 60_000L
+    ): Long? {
+        val pendingItems = items.filter {
+            it.status == SignalStatus.PENDING &&
+                (it.deadline != null || it.customReminderPoints.isNotEmpty())
+        }
+        if (pendingItems.isEmpty()) return null
+
+        var earliest: LocalDateTime? = null
+        fun offer(candidate: LocalDateTime?) {
+            if (candidate == null || !candidate.isAfter(now)) return
+            if (earliest == null || candidate.isBefore(earliest)) {
+                earliest = candidate
+            }
+        }
+
+        for (item in pendingItems) {
+            val deadline = item.deadline
+            if (deadline != null) {
+                offer(deadline.minusHours(72))
+                offer(deadline.minusHours(24))
+                offer(deadline.plusSeconds(1))
+            }
+            val nextReminder = buildEscalatingReminderPlan(item, now).firstOrNull()
+            if (nextReminder != null) {
+                offer(nextReminder.triggerAt.plusSeconds(1))
+            }
+        }
+
+        if (earliest != null) {
+            offer(LocalDateTime.of(now.year + 1, 1, 1, 0, 0, 1))
+        }
+
+        val target = earliest ?: return null
+        val safeMax = maxDelayMillis.coerceAtLeast(1_000L)
+        return Duration.between(now, target).toMillis().coerceIn(1_000L, safeMax)
     }
 
     private fun ceilHours(start: LocalDateTime, end: LocalDateTime): Long {

@@ -29,8 +29,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +48,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.signalbox.app.SignalBoxApp
 import com.signalbox.app.data.local.StudyAssistantSettings
 import com.signalbox.app.data.study.StudyAssistantClient
@@ -210,8 +214,9 @@ fun XuexitongLoginDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val app = context.applicationContext as SignalBoxApp
-    val historyEntries by app.studyHistoryStore.historyState.collectAsState()
+    val historyEntries by app.studyHistoryStore.historyState.collectAsStateWithLifecycle()
     val latestOnLoginSuccess by rememberUpdatedState(onLoginSuccess)
     val hasTriggeredSuccess = remember { AtomicBoolean(false) }
     val isDisposed = remember { AtomicBoolean(false) }
@@ -557,13 +562,35 @@ fun XuexitongLoginDialog(
 
     fun collectMergedCookies(extraUrl: String? = null): String {
         val cookieManager = CookieManager.getInstance()
-        cookieManager.flush()
         val urls = buildList {
             addAll(XuexitongCookieStore.CHAOXING_COOKIE_URLS)
             if (!extraUrl.isNullOrBlank()) add(extraUrl)
         }
         val rawList = urls.map { url -> runCatching { cookieManager.getCookie(url) }.getOrNull() }
         return XuexitongCookieStore.mergeCookieStrings(*rawList.toTypedArray())
+    }
+
+    DisposableEffect(lifecycleOwner, webViewRef) {
+        val activeWebView = webViewRef
+        val observer = LifecycleEventObserver { _, event ->
+            val target = activeWebView ?: return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> runCatching {
+                    target.onPause()
+                    target.pauseTimers()
+                }
+                Lifecycle.Event.ON_RESUME -> runCatching {
+                    target.onResume()
+                    target.resumeTimers()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { activeWebView?.resumeTimers() }
+        }
     }
 
     fun tryCompleteLogin(extraUrl: String?, allowOnLoginPage: Boolean): Boolean {
@@ -814,6 +841,8 @@ fun XuexitongLoginDialog(
                                     webView.loadUrl("about:blank")
                                     webView.webViewClient = WebViewClient()
                                     webView.webChromeClient = null
+                                    webView.resumeTimers()
+                                    webView.onPause()
                                     webView.removeAllViews()
                                     webView.destroy()
                                 }
@@ -968,6 +997,7 @@ private fun createSecureChaoxingWebView(
         )
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
+        settings.mediaPlaybackRequiresUserGesture = true
         settings.loadsImagesAutomatically = true
         settings.blockNetworkImage = false
         settings.cacheMode = WebSettings.LOAD_DEFAULT

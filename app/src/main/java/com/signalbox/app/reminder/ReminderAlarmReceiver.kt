@@ -82,7 +82,7 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         ReminderScheduler.cancelSnoozeAlarm(appContext, signalId)
 
         app.repository.markCompletedIfPending(signalId)
-        app.rescheduleRemindersNow()
+        app.rescheduleRemindersNow(force = false)
     }
 
     private suspend fun handleTriggerReminder(
@@ -156,7 +156,7 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                 }
             }
         }
-        app.rescheduleRemindersNow()
+        app.rescheduleRemindersNow(force = false)
     }
 
     @SuppressLint("MissingPermission")

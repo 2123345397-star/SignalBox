@@ -104,14 +104,19 @@ class SignalRepository(
                 var suspectedUpdate = 0
                 var pendingConfirm = 0
                 var created = 0
+                var didPersistSignalChange = false
 
                 for (incoming in items) {
                     val result = dedupEngine.evaluate(incoming, workingSignals)
                     when (result.decision) {
                         DedupDecision.AUTO_MERGE -> {
+                            val existing = result.matchedExisting
                             val merged = (result.mergedItem ?: incoming).withRefreshedFingerprint()
-                            signalDao.upsert(SignalMapper.toEntity(merged))
-                            replaceInWorkingList(workingSignals, merged)
+                            if (existing == null || hasSubstantiveChanges(existing, merged)) {
+                                signalDao.upsert(SignalMapper.toEntity(merged))
+                                replaceInWorkingList(workingSignals, merged)
+                                didPersistSignalChange = true
+                            }
                             autoMerged++
                         }
 
@@ -141,6 +146,7 @@ class SignalRepository(
                                 val standalone = incoming.withRefreshedFingerprint()
                                 signalDao.upsert(SignalMapper.toEntity(standalone))
                                 workingSignals.add(standalone)
+                                didPersistSignalChange = true
                                 created++
                             }
                         }
@@ -151,6 +157,7 @@ class SignalRepository(
                                 val standalone = incoming.withRefreshedFingerprint()
                                 signalDao.upsert(SignalMapper.toEntity(standalone))
                                 workingSignals.add(standalone)
+                                didPersistSignalChange = true
 
                                 val record = PendingMergeRecord(
                                     id = "pm-${UUID.randomUUID().toString().take(8)}",
@@ -175,6 +182,7 @@ class SignalRepository(
                                 val standalone = incoming.withRefreshedFingerprint()
                                 signalDao.upsert(SignalMapper.toEntity(standalone))
                                 workingSignals.add(standalone)
+                                didPersistSignalChange = true
                                 created++
                             }
                         }
@@ -183,6 +191,7 @@ class SignalRepository(
                             val standalone = incoming.withRefreshedFingerprint()
                             signalDao.upsert(SignalMapper.toEntity(standalone))
                             workingSignals.add(standalone)
+                            didPersistSignalChange = true
                             created++
                         }
                     }
@@ -193,13 +202,14 @@ class SignalRepository(
                     suspectedUpdateCount = suspectedUpdate,
                     pendingConfirmCount = pendingConfirm,
                     createdCount = created
-                )
+                ) to didPersistSignalChange
             }
         }
-        if (summary.createdCount > 0 || summary.autoMergedCount > 0 || summary.pendingConfirmCount > 0) {
+        val (importSummary, didPersistSignalChange) = summary
+        if (didPersistSignalChange) {
             notifySignalsChanged()
         }
-        return summary
+        return importSummary
     }
 
     /**
@@ -473,6 +483,27 @@ class SignalRepository(
         } else {
             list.add(updated)
         }
+    }
+
+    private fun hasSubstantiveChanges(existing: SignalItem, merged: SignalItem): Boolean {
+        return existing.title != merged.title ||
+            existing.normalizedTitle != merged.normalizedTitle ||
+            existing.courseOrGroup != merged.courseOrGroup ||
+            existing.normalizedCourse != merged.normalizedCourse ||
+            existing.type != merged.type ||
+            existing.primarySource != merged.primarySource ||
+            existing.sources != merged.sources ||
+            existing.deadline != merged.deadline ||
+            existing.deadlineText != merged.deadlineText ||
+            existing.rawContent != merged.rawContent ||
+            existing.summary != merged.summary ||
+            existing.submissionInfo != merged.submissionInfo ||
+            existing.status != merged.status ||
+            existing.isTruncatedSuspected != merged.isTruncatedSuspected ||
+            existing.truncationHint != merged.truncationHint ||
+            existing.fingerprint != merged.fingerprint ||
+            existing.reminderOffsetsHours != merged.reminderOffsetsHours ||
+            existing.customReminderPoints != merged.customReminderPoints
     }
 
     private fun SignalItem.withRefreshedFingerprint(): SignalItem {

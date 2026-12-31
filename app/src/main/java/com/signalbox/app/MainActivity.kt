@@ -30,6 +30,7 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: SignalBoxViewModel by lazy {
         val app = application as SignalBoxApp
+        val metaPrefs = app.getSharedPreferences("signalbox_meta", MODE_PRIVATE)
         ViewModelProvider(
             this,
             SignalBoxViewModel.factory(
@@ -38,7 +39,14 @@ class MainActivity : ComponentActivity() {
                 assignmentNamingStore = app.assignmentNamingStore,
                 xuexitongSyncClient = app.xuexitongSyncClient,
                 scheduleXuexitongSync = { XuexitongSyncWorker.schedulePeriodic(app.applicationContext) },
-                cancelXuexitongSync = { XuexitongSyncWorker.cancel(app.applicationContext) }
+                cancelXuexitongSync = { XuexitongSyncWorker.cancel(app.applicationContext) },
+                isAutoUpdateThrottled = {
+                    val lastChecked = metaPrefs.getLong(KEY_LAST_AUTO_UPDATE_CHECK_MS, 0L)
+                    lastChecked > 0L && (System.currentTimeMillis() - lastChecked) in 0L until AUTO_UPDATE_INTERVAL_MS
+                },
+                markAutoUpdateChecked = {
+                    metaPrefs.edit().putLong(KEY_LAST_AUTO_UPDATE_CHECK_MS, System.currentTimeMillis()).apply()
+                }
             )
         )[SignalBoxViewModel::class.java]
     }
@@ -122,5 +130,10 @@ class MainActivity : ComponentActivity() {
             courseHint = courseHint,
             sourceName = sourceName
         )
+    }
+
+    companion object {
+        private const val KEY_LAST_AUTO_UPDATE_CHECK_MS = "last_auto_update_check_ms"
+        private const val AUTO_UPDATE_INTERVAL_MS = 12L * 60L * 60L * 1000L
     }
 }

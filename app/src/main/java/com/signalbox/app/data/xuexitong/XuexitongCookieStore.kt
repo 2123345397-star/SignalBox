@@ -44,6 +44,9 @@ class XuexitongCookieStore(context: Context) {
         Context.MODE_PRIVATE
     )
 
+    private var cachedCookieLoaded: Boolean = false
+    private var cachedCookie: String? = null
+
     private val _sessionState = MutableStateFlow(loadInitialSessionState())
     val sessionState: StateFlow<XuexitongSessionState> = _sessionState.asStateFlow()
 
@@ -52,6 +55,9 @@ class XuexitongCookieStore(context: Context) {
 
     fun hasAuthCookies(cookieHeader: String?): Boolean =
         Companion.hasAuthCookies(cookieHeader)
+
+    fun hasStoredEncryptedCookie(): Boolean =
+        !prefs.getString(KEY_ENCRYPTED_COOKIE, null).isNullOrBlank()
 
     @Synchronized
     fun readSessionSnapshot(): XuexitongSessionSnapshot {
@@ -71,6 +77,8 @@ class XuexitongCookieStore(context: Context) {
                 .remove(KEY_ENCRYPTED_COOKIE)
                 .putLong(KEY_SESSION_VERSION, nextVersion)
                 .apply()
+            cachedCookieLoaded = true
+            cachedCookie = null
             _sessionState.value = XuexitongSessionState(
                 isConnected = false,
                 lastSyncMillis = null,
@@ -84,6 +92,8 @@ class XuexitongCookieStore(context: Context) {
                 .remove(KEY_ENCRYPTED_COOKIE)
                 .putLong(KEY_SESSION_VERSION, nextVersion)
                 .apply()
+            cachedCookieLoaded = true
+            cachedCookie = null
             _sessionState.value = XuexitongSessionState(
                 isConnected = false,
                 lastSyncMillis = null,
@@ -95,6 +105,8 @@ class XuexitongCookieStore(context: Context) {
             .putString(KEY_ENCRYPTED_COOKIE, encrypted)
             .putLong(KEY_SESSION_VERSION, nextVersion)
             .apply()
+        cachedCookieLoaded = true
+        cachedCookie = merged
         val connected = hasAuthCookies(merged)
         _sessionState.value = XuexitongSessionState(
             isConnected = connected,
@@ -152,10 +164,20 @@ class XuexitongCookieStore(context: Context) {
     }
 
     private fun getCookieLocked(syncStateOnFailure: Boolean): String? {
-        val encoded = prefs.getString(KEY_ENCRYPTED_COOKIE, null) ?: return null
-        if (encoded.isBlank()) return null
+        if (cachedCookieLoaded) {
+            return cachedCookie
+        }
+        val encoded = prefs.getString(KEY_ENCRYPTED_COOKIE, null)
+        if (encoded.isNullOrBlank()) {
+            cachedCookieLoaded = true
+            cachedCookie = null
+            return null
+        }
         return try {
-            decrypt(encoded)
+            val decrypted = decrypt(encoded)
+            cachedCookieLoaded = true
+            cachedCookie = decrypted
+            decrypted
         } catch (e: Exception) {
             when (e) {
                 is AEADBadTagException,
@@ -169,7 +191,7 @@ class XuexitongCookieStore(context: Context) {
                 }
                 is KeyStoreException,
                 is ProviderException -> {
-                    // 瞬态 Keystore 异常仅返回 null，保留密文等待恢复
+                    // 瞬态 Keystore 异常仅返回 null，保留密文且不缓存以便后续恢复
                 }
             }
             null
@@ -183,6 +205,8 @@ class XuexitongCookieStore(context: Context) {
             .remove(KEY_LAST_SYNC_MILLIS)
             .putLong(KEY_SESSION_VERSION, nextVersion)
             .apply()
+        cachedCookieLoaded = true
+        cachedCookie = null
         clearWebViewChaoxingCookies()
         if (syncState) {
             _sessionState.value = XuexitongSessionState(

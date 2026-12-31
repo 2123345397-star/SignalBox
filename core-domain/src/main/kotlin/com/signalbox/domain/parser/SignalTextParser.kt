@@ -24,6 +24,10 @@ class SignalTextParser(
         private val groupOrCourseMarkerRegex = Regex(
             """(群|班|课|学院|系|专业|年级|通知|教务|学习通|雨课堂|社团|实验|考试|辅导员|教学|协会|实验室)"""
         )
+        private val leadingAtMentionRegex = Regex("""^(@全体成员|@所有人|@我|\[有人@我])\s*""")
+        private val leadingBracketTagRegex = Regex("""^(【[^】]{1,12}】|\[[^\]]{1,12}])\s*""")
+        private val leadingGreetingPrefixRegex = Regex("""^(请各位同学|各位同学|同学们|大家|麻烦大家|通知|提醒)[:：，,\s]*""")
+        private val ignoredBracketCourses = setOf("通知", "重要通知", "作业", "紧急", "提醒")
 
         /**
          * 仅保留群聊/课程/平台名称，过滤 QQ/微信好友昵称（如 “张三”“小明(2条新消息)”）。
@@ -52,9 +56,32 @@ class SignalTextParser(
         courseOrGroupHint: String = "",
         referenceTime: LocalDateTime = LocalDateTime.now(),
         id: String = "sig-${UUID.randomUUID().toString().take(8)}"
+    ): SignalItem = parseRawTextInternal(
+        rawText = rawText,
+        source = source,
+        courseOrGroupHint = courseOrGroupHint,
+        referenceTime = referenceTime,
+        id = id,
+        preParsedDeadline = null,
+        hasPreParsedDeadline = false
+    )
+
+    private fun parseRawTextInternal(
+        rawText: String,
+        source: SignalSource,
+        courseOrGroupHint: String,
+        referenceTime: LocalDateTime,
+        id: String,
+        preParsedDeadline: ParsedDeadline?,
+        hasPreParsedDeadline: Boolean
     ): SignalItem {
-        val trimmed = NotificationTextExtractor.stripSenderPrefix(rawText.trim())
-        val parsedDeadline = ChineseDateTimeParser.parse(trimmed, referenceTime)
+        val rawTrimmed = rawText.trim()
+        val trimmed = NotificationTextExtractor.stripSenderPrefix(rawTrimmed)
+        val parsedDeadline = if (hasPreParsedDeadline && trimmed == rawTrimmed) {
+            preParsedDeadline
+        } else {
+            ChineseDateTimeParser.parse(trimmed, referenceTime)
+        }
         val course = courseOrGroupHint.ifBlank { extractCourseOrGroup(trimmed) }
         val normalizedCourse = TextNormalizer.normalizeCourseOrGroup(course)
         val title = extractCleanTitle(trimmed, course)
@@ -90,15 +117,18 @@ class SignalTextParser(
     }
 
     fun parseNotification(payload: NotificationPayload): SignalItem? {
-        val extraction = notificationExtractor.extract(payload)
+        val (extraction, cachedDeadline) = notificationExtractor.extractWithDeadline(payload)
         val source = extraction.source
         if (!extraction.isRelevantSignal || source == null) return null
 
-        val base = parseRawText(
+        val base = parseRawTextInternal(
             rawText = extraction.effectiveText,
             source = source,
             courseOrGroupHint = cleanCourseOrGroupFromNotificationTitle(payload.title),
-            referenceTime = payload.receivedAt
+            referenceTime = payload.receivedAt,
+            id = "sig-${UUID.randomUUID().toString().take(8)}",
+            preParsedDeadline = cachedDeadline,
+            hasPreParsedDeadline = cachedDeadline != null
         )
         return base.copy(
             isTruncatedSuspected = extraction.truncationAssessment.isSuspected,
@@ -108,7 +138,7 @@ class SignalTextParser(
 
     private fun extractCourseOrGroup(text: String): String {
         val bracket = bracketCourseRegex.find(text)?.groupValues?.getOrNull(1)?.trim()
-        if (bracket != null && bracket !in setOf("通知", "重要通知", "作业", "紧急", "提醒")) {
+        if (bracket != null && bracket !in ignoredBracketCourses) {
             return bracket
         }
         return ""
@@ -117,9 +147,9 @@ class SignalTextParser(
     private fun extractCleanTitle(text: String, course: String): String {
         val firstLine = text.lines().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
         var cleaned = firstLine
-            .replace(Regex("""^(@全体成员|@所有人|@我|\[有人@我])\s*"""), "")
-            .replace(Regex("""^(【[^】]{1,12}】|\[[^\]]{1,12}])\s*"""), "")
-            .replace(Regex("""^(请各位同学|各位同学|同学们|大家|麻烦大家|通知|提醒)[:：，,\s]*"""), "")
+            .replace(leadingAtMentionRegex, "")
+            .replace(leadingBracketTagRegex, "")
+            .replace(leadingGreetingPrefixRegex, "")
             .trim()
 
         // 截断过长正文为简洁标题

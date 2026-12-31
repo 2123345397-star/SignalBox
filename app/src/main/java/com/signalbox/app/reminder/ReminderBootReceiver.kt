@@ -12,7 +12,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import java.time.LocalDateTime
 
 /**
  * 设备重启、应用更新、系统时间或时区变更后，从本地 Room 重新恢复所有待办闹钟。
@@ -30,12 +29,7 @@ class ReminderBootReceiver : BroadcastReceiver() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 ReminderScheduler.ensureReminderChannels(appContext)
-                val allSignals = app.repository.getAllSignalsOnce()
-                ReminderScheduler.rescheduleAll(
-                    context = appContext,
-                    items = allSignals,
-                    now = LocalDateTime.now()
-                )
+                app.rescheduleRemindersNow(force = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

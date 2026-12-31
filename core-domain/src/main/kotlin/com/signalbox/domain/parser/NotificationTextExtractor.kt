@@ -53,6 +53,16 @@ class NotificationTextExtractor {
             return t.length < 4 || placeholderOnlyRegex.matches(t)
         }
 
+        fun mightContainSignalKeyword(title: String, body: String): Boolean {
+            if (AT_MENTION_KEYWORDS.any { title.contains(it, ignoreCase = true) || body.contains(it, ignoreCase = true) }) {
+                return true
+            }
+            if (SIGNAL_KEYWORDS.any { body.contains(it, ignoreCase = true) }) {
+                return true
+            }
+            return contextualTopicKeywords.any { body.contains(it, ignoreCase = true) }
+        }
+
         /**
          * 去除 QQ/微信群消息前的发送者昵称或条数标签（如 “[2条]张三: ”），保留正文与 @ 提醒。
          */
@@ -75,7 +85,10 @@ class NotificationTextExtractor {
         }
     }
 
-    fun extract(payload: NotificationPayload): NotificationExtraction {
+    fun extract(payload: NotificationPayload): NotificationExtraction =
+        extractWithDeadline(payload).first
+
+    internal fun extractWithDeadline(payload: NotificationPayload): Pair<NotificationExtraction, ParsedDeadline?> {
         val source = resolveSource(payload.packageName) ?: return NotificationExtraction(
             source = null,
             effectiveText = "",
@@ -83,7 +96,7 @@ class NotificationTextExtractor {
             isRelevantSignal = false,
             matchedKeywords = emptyList(),
             truncationAssessment = TruncationAssessment(isSuspected = false)
-        )
+        ) to null
 
         val (rawEffective, usedField) = when {
             !payload.extraBigText.isNullOrBlank() -> payload.extraBigText.trim() to "EXTRA_BIG_TEXT"
@@ -106,7 +119,7 @@ class NotificationTextExtractor {
                 isRelevantSignal = false,
                 matchedKeywords = emptyList(),
                 truncationAssessment = TruncationAssessment(isSuspected = false)
-            )
+            ) to null
         }
 
         // @提及标记可能出现在标题（如“[有人@我] 计科2401班群”），业务关键词仅在正文匹配以防群名误触闲聊
@@ -114,12 +127,33 @@ class NotificationTextExtractor {
         val matchedAt = AT_MENTION_KEYWORDS.filter { combinedText.contains(it, ignoreCase = true) }
         val matchedStrong = SIGNAL_KEYWORDS.filter { effectiveText.contains(it, ignoreCase = true) }
         val matchedContextual = contextualTopicKeywords.filter { effectiveText.contains(it, ignoreCase = true) }
-        val hasDeadline = ChineseDateTimeParser.parse(effectiveText, payload.receivedAt) != null
-        val hasActionCue = actionCueKeywords.any { effectiveText.contains(it, ignoreCase = true) }
-        val looksCasual = casualChatterRegex.containsMatchIn(effectiveText) && !hasDeadline &&
-            !matchedAt.any { it == "@全体成员" || it == "@所有人" }
+        if (matchedAt.isEmpty() && matchedStrong.isEmpty() && matchedContextual.isEmpty()) {
+            return NotificationExtraction(
+                source = source,
+                effectiveText = effectiveText,
+                usedField = usedField,
+                isRelevantSignal = false,
+                matchedKeywords = emptyList(),
+                truncationAssessment = TruncationAssessment(isSuspected = false)
+            ) to null
+        }
 
-        val contextualQualified = matchedContextual.isNotEmpty() && !looksCasual && (hasDeadline || hasActionCue)
+        var deadlineParsed = false
+        var cachedDeadline: ParsedDeadline? = null
+        fun parseDeadlineOnce(): ParsedDeadline? {
+            if (!deadlineParsed) {
+                deadlineParsed = true
+                cachedDeadline = ChineseDateTimeParser.parse(effectiveText, payload.receivedAt)
+            }
+            return cachedDeadline
+        }
+
+        val hasActionCue = actionCueKeywords.any { effectiveText.contains(it, ignoreCase = true) }
+        val looksCasual = !matchedAt.any { it == "@全体成员" || it == "@所有人" } &&
+            casualChatterRegex.containsMatchIn(effectiveText) &&
+            parseDeadlineOnce() == null
+
+        val contextualQualified = matchedContextual.isNotEmpty() && !looksCasual && (hasActionCue || parseDeadlineOnce() != null)
         val matchedSignal = (matchedStrong + if (contextualQualified) matchedContextual else emptyList()).distinct()
         val allMatched = (matchedAt + matchedSignal).distinct()
 
@@ -127,20 +161,21 @@ class NotificationTextExtractor {
             matchedAt.any { it == "@全体成员" || it == "@所有人" || it == "[有人@我]" } -> true
             looksCasual -> false
             matchedStrong.isNotEmpty() || contextualQualified -> true
-            matchedAt.isNotEmpty() && (hasDeadline || hasActionCue) -> true
+            matchedAt.isNotEmpty() && (hasActionCue || parseDeadlineOnce() != null) -> true
             else -> false
         }
         val truncation = if (isRelevant) {
-            detectTruncation(
+            detectTruncationInternal(
                 effectiveText = effectiveText,
                 matchedAt = matchedAt,
                 matchedSignal = matchedSignal,
-                referenceTime = payload.receivedAt
+                parsedDeadlineProvider = ::parseDeadlineOnce
             )
         } else {
             TruncationAssessment(isSuspected = false)
         }
 
+        val exportedDeadline = if (deadlineParsed) cachedDeadline else null
         return NotificationExtraction(
             source = source,
             effectiveText = effectiveText,
@@ -148,7 +183,7 @@ class NotificationTextExtractor {
             isRelevantSignal = isRelevant,
             matchedKeywords = allMatched,
             truncationAssessment = truncation
-        )
+        ) to exportedDeadline
     }
 
     fun detectTruncation(
@@ -158,8 +193,22 @@ class NotificationTextExtractor {
         referenceTime: java.time.LocalDateTime
     ): TruncationAssessment {
         val trimmed = effectiveText.trim()
+        return detectTruncationInternal(
+            effectiveText = trimmed,
+            matchedAt = matchedAt,
+            matchedSignal = matchedSignal,
+            parsedDeadlineProvider = { ChineseDateTimeParser.parse(trimmed, referenceTime) }
+        )
+    }
+
+    private fun detectTruncationInternal(
+        effectiveText: String,
+        matchedAt: List<String>,
+        matchedSignal: List<String>,
+        parsedDeadlineProvider: () -> ParsedDeadline?
+    ): TruncationAssessment {
+        val trimmed = effectiveText.trim()
         val hasTrailingEllipsis = truncationSuffixes.any { trimmed.endsWith(it) }
-        val parsedDeadline = ChineseDateTimeParser.parse(trimmed, referenceTime)
 
         if (hasTrailingEllipsis) {
             return TruncationAssessment(
@@ -169,6 +218,7 @@ class NotificationTextExtractor {
             )
         }
 
+        val parsedDeadline = parsedDeadlineProvider()
         if (matchedAt.isNotEmpty() && parsedDeadline == null) {
             return TruncationAssessment(
                 isSuspected = true,

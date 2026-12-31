@@ -287,8 +287,8 @@ fun StudyAssistantSettingsDialog(
                                 color = tipBg
                             ) {
                                 Text(
-                                    text = "• 极简省电引擎：包名直拦 + 常驻通知跳过 + 90 秒哈希防抖，零后台轮询。\n" +
-                                        "• 智能过滤：自动剥离 QQ/微信好友昵称，屏蔽纯闲聊与表情占位。",
+                                    text = "• 极简省电引擎：系统过滤常驻通知 + 关键词预筛与 90 秒防抖 + 温和提醒合并唤醒 + 后台自动暂停时钟/WebView。\n" +
+                                        "• 智能过滤：自动剥离 QQ/微信好友昵称，屏蔽纯闲聊与表情占位；免打扰群 @全体成员 仍可实时捕获。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = tipFg,
                                     modifier = Modifier.padding(10.dp)

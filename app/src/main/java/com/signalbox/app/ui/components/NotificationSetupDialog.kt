@@ -57,6 +57,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.signalbox.app.service.SignalNotificationListenerService
 import com.signalbox.app.ui.theme.SignalBoxPalette
 import com.signalbox.app.util.NotificationGuardStatus
 import com.signalbox.app.util.NotificationPermissionHelper
@@ -88,7 +89,7 @@ fun NotificationSetupDialog(
             if (event == Lifecycle.Event.ON_RESUME) {
                 val refreshed = NotificationPermissionHelper.readStatus(context)
                 status = refreshed
-                if (refreshed.listenerEnabled) {
+                if (refreshed.listenerEnabled && !SignalNotificationListenerService.isConnected) {
                     NotificationPermissionHelper.requestListenerRebind(context)
                 }
                 latestOnStatusChanged(refreshed)
