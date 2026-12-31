@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -27,6 +28,7 @@ sealed interface SharedImportPayload {
 
 class MainActivity : ComponentActivity() {
 
+    private var commandsOpen by mutableStateOf(false)
     private var pendingNotificationAction by mutableStateOf<NotificationLaunchAction?>(null)
     private var pendingSharedImport by mutableStateOf<SharedImportPayload?>(null)
 
@@ -67,6 +69,8 @@ class MainActivity : ComponentActivity() {
             SignalBoxTheme {
                 SignalBoxHomeScreen(
                     viewModel = viewModel,
+                    commandsOpen = commandsOpen,
+                    setCommandsOpen = { commandsOpen = it },
                     pendingNotificationAction = pendingNotificationAction,
                     onConsumeNotificationAction = { pendingNotificationAction = null },
                     pendingSharedImport = pendingSharedImport,
@@ -74,6 +78,14 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onKeyShortcut(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_K && (event.isCtrlPressed || event.isMetaPressed)) {
+            commandsOpen = true
+            return true
+        }
+        return super.onKeyShortcut(keyCode, event)
     }
 
     override fun onNewIntent(intent: Intent) {

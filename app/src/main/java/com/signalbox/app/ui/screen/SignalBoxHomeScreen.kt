@@ -49,6 +49,8 @@ import com.signalbox.app.ui.components.AppUpdateDialog
 import com.signalbox.app.ui.components.AppleFrostedBackdrop
 import com.signalbox.app.ui.components.AssignmentNamingDialog
 import com.signalbox.app.ui.components.BentoCard
+import com.signalbox.app.ui.components.Command
+import com.signalbox.app.ui.components.CommandMenu
 import com.signalbox.app.ui.components.GlassScaffold
 import com.signalbox.app.ui.components.Glyph
 import com.signalbox.app.ui.components.ImportSignalSheet
@@ -77,6 +79,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun SignalBoxHomeScreen(
     viewModel: SignalBoxViewModel,
+    commandsOpen: Boolean,
+    setCommandsOpen: (Boolean) -> Unit,
     pendingNotificationAction: NotificationLaunchAction? = null,
     onConsumeNotificationAction: () -> Unit = {},
     pendingSharedImport: SharedImportPayload? = null,
@@ -203,6 +207,7 @@ fun SignalBoxHomeScreen(
         showQuickAddDialog = false
         showXuexitongLoginDialog = false
         showCourseSheet = false
+        setCommandsOpen(false)
         showSuspectedUpdateDialog = false
         showPendingMergeSheet = false
         showNotificationSetupDialog = false
@@ -249,6 +254,7 @@ fun SignalBoxHomeScreen(
         showQuickAddDialog = false
         showXuexitongLoginDialog = false
         showCourseSheet = false
+        setCommandsOpen(false)
         showSuspectedUpdateDialog = false
         showPendingMergeSheet = false
         showNotificationSetupDialog = false
@@ -334,24 +340,46 @@ fun SignalBoxHomeScreen(
         )
     }
 
+    fun executeCommand(command: Command) {
+        setCommandsOpen(false)
+        when (command) {
+            Command.COURSES -> showCourseSheet = true
+            Command.IMPORT -> {
+                viewModel.clearImportError()
+                showImportSheet = true
+            }
+            Command.NAME -> {
+                namingTargetSignalId = null
+                showNamingDialog = true
+            }
+            Command.NEW -> {
+                viewModel.clearQuickAddError()
+                showQuickAddDialog = true
+            }
+            Command.NOTIFICATIONS -> showNotificationSetupDialog = true
+            Command.COMPLETED -> viewModel.toggleShowCompleted()
+            Command.SETTINGS -> showStudyAssistantSettingsDialog = true
+        }
+    }
+
+    if (commandsOpen) {
+        CommandMenu(
+            showCompleted = uiState.showCompleted,
+            initial = uiState.namingProfile.studentName.trim().take(1).ifBlank { "我" },
+            onCommand = ::executeCommand,
+            onDismiss = { setCommandsOpen(false) }
+        )
+    }
+
     val reduced = LocalReducedMotion.current
     AppleFrostedBackdrop(modifier = Modifier.fillMaxSize()) {
         GlassScaffold(snackbarHostState, dock = {
             DockAction(if (uiState.isSyncingXuexitong) "同步中" else "学习通", Glyph.STUDY) {
-                showCourseSheet = true
+                executeCommand(Command.COURSES)
             }
-            DockAction("导入", Glyph.IMPORT) {
-                viewModel.clearImportError()
-                showImportSheet = true
-            }
-            DockAction("命名", Glyph.FILE) {
-                namingTargetSignalId = null
-                showNamingDialog = true
-            }
-            DockAction("新建", Glyph.ADD, primary = true) {
-                viewModel.clearQuickAddError()
-                showQuickAddDialog = true
-            }
+            DockAction("导入", Glyph.IMPORT) { executeCommand(Command.IMPORT) }
+            DockAction("命名", Glyph.FILE) { executeCommand(Command.NAME) }
+            DockAction("新建", Glyph.ADD, primary = true) { executeCommand(Command.NEW) }
         }) { bottomPadding ->
             LazyColumn(
                 state = listState,
@@ -363,8 +391,9 @@ fun SignalBoxHomeScreen(
                     Dashboard(
                         metrics = metrics,
                         guard = guardStatus,
-                        onNotifications = { showNotificationSetupDialog = true },
-                        onSettings = { showStudyAssistantSettingsDialog = true },
+                        onCommands = { setCommandsOpen(true) },
+                        onNotifications = { executeCommand(Command.NOTIFICATIONS) },
+                        onSettings = { executeCommand(Command.SETTINGS) },
                         onUrgency = {
                             if (metrics.activeConflictCount > 0) {
                                 val collidingTitles = uiState.allSignals

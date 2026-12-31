@@ -16,6 +16,9 @@ import androidx.compose.ui.unit.dp
 import com.signalbox.app.ui.theme.SignalBoxPalette
 
 internal enum class Glyph(val path: String) {
+    COMMAND("M9 9 H6 A3 3 0 1 1 9 6 V18 A3 3 0 1 1 6 15 H18 A3 3 0 1 1 15 18 V6 A3 3 0 1 1 18 9 Z"),
+    SEARCH("M3 10.5 a7.5 7.5 0 1 0 15 0 a7.5 7.5 0 1 0 -15 0 M16 16 L21 21"),
+    LIST("M9 6 H21 M9 12 H21 M9 18 H21 M3 6 H4 M3 12 H4 M3 18 H4"),
     BOX("M6 8 H5 Q2 8 2 11 V18 Q2 21 5 21 H19 Q22 21 22 18 V11 Q22 8 19 8 H18"),
     SETTINGS("M3 7 H6 M12 7 H21 M3 17 H12 M18 17 H21 M6 7 a3 3 0 1 0 6 0 a3 3 0 1 0 -6 0 M12 17 a3 3 0 1 0 6 0 a3 3 0 1 0 -6 0"),
     BELL("M10 20 Q12 23 14 20 M5.5 10 C5.5 1 18.5 1 18.5 10 Q18.5 14 20 15 Q21 17 18 17 H6 Q3 17 4 15 Q5.5 14 5.5 10 Z M12 2 V3"),
