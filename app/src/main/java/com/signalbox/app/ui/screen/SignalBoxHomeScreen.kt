@@ -2,7 +2,6 @@ package com.signalbox.app.ui.screen
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -461,7 +460,10 @@ fun SignalBoxHomeScreen(
                             itemKey = item.id,
                             listState = listState,
                             modifier = (if (reduced) Modifier else Modifier.animateItem(
-                                placementSpec = spring(dampingRatio = 0.86f, stiffness = 480f)
+                                // Expanded details already animate their height. A second placement
+                                // spring would drag the next card across the unfolding text.
+                                placementSpec = null,
+                                fadeOutSpec = null
                             )).padding(horizontal = 16.dp)
                         ) {
                             val homeworkUrl = remember(item.id, item.status, item.submissionInfo.target) {
