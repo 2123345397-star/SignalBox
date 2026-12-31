@@ -1,49 +1,46 @@
 package com.signalbox.app.ui.theme
 
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Shapes
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import com.signalbox.app.ui.components.rememberReducedMotion
 
 /**
  * Shared design tokens for SignalBox's light, breathable modern surface hierarchy.
  */
 object SignalBoxPalette {
-    val CanvasBackground = Color(0xFFEEF1F6)
+    val CanvasBackground = Color(0xFFF1F5FA)
     val CardSurface = Color(0xFFFFFFFF)
-    val GlassSurface = Color(0xC7FFFFFF) // ~78% translucent Apple frosted glass
-    val GlassMutedSurface = Color(0x99F8FAFF) // ~60% muted glass
+    val GlassSurface = Color(0xEDFFFFFF)
+    val GlassMutedSurface = Color(0xDDF7FAFF)
     val CardMutedSurface = Color(0xFFF6F8FC)
     val CardBorder = Color(0xFFE3E8F2)
-    val CardHighlightBorder = Color(0xFFFFFFFF)
     val GlassBorderBottom = Color(0x80CBD5E1)
     val SoftShadowTint = Color(0xFF9AA7BE)
 
-    val AmbientTopStart = Color(0xFFDCEBFF)
-    val AmbientTopEnd = Color(0xFFEDE2FF)
-    val AmbientBottom = Color(0xFFE0F4F2)
+    val AmbientTopStart = Color(0xFFFFF0DE)
+    val AmbientTopEnd = Color(0xFFACD7FF)
+    val AmbientBottom = Color(0xFFD4E9FF)
 
-    val InkPrimary = Color(0xFF182032)
-    val InkSecondary = Color(0xFF4A5568)
-    val InkMuted = Color(0xFF6B778D)
+    val InkPrimary = Color(0xFF102449)
+    val InkSecondary = Color(0xFF3A506E)
+    val InkMuted = Color(0xFF546581)
 
-    val MeshBase = Color(0xFFF7F8FD)
-    val MeshPink = Color(0xFFFAD1E6)
-    val MeshLavender = Color(0xFFDCCBFF)
-    val MeshBlue = Color(0xFFC2E0FF)
+    val SignalOrange = Color(0xFFF65D22)
+    val Ocean = Color(0xFF164EAD)
 
-    val NeumorphicLightShadow = Color(0xFFFFFFFF)
-    val NeumorphicDarkShadow = Color(0xFFCDD5E2)
-    val NeumorphicInnerDark = Color(0xFFBFC9D9)
-    val NeumorphicPressedTint = Color(0xFFE5EAF2)
-
-    val StatusConnected = Color(0xFF0E9F7F)
+    val StatusConnected = Color(0xFF007665)
     val StatusConnectedSoft = Color(0xFFE3F7F2)
-    val StatusIdle = Color(0xFF94A3B8)
 }
 
 private val SignalBoxLightColorScheme = lightColorScheme(
-    primary = Color(0xFF3154D1),
+    primary = Color(0xFF154FA9),
     onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFE6EEFF),
     onPrimaryContainer = Color(0xFF1E3784),
@@ -55,9 +52,9 @@ private val SignalBoxLightColorScheme = lightColorScheme(
     onTertiary = Color(0xFFFFFFFF),
     tertiaryContainer = Color(0xFFFEF1D6),
     onTertiaryContainer = Color(0xFF78350F),
-    error = Color(0xFFD9304E),
+    error = Color(0xFFB83326),
     onError = Color(0xFFFFFFFF),
-    errorContainer = Color(0xFFFDE9ED),
+    errorContainer = Color(0xFFFFE9E2),
     onErrorContainer = Color(0xFF8C1D35),
     background = SignalBoxPalette.CanvasBackground,
     onBackground = SignalBoxPalette.InkPrimary,
@@ -74,10 +71,19 @@ private val SignalBoxLightColorScheme = lightColorScheme(
     outlineVariant = SignalBoxPalette.CardBorder
 )
 
+private val SignalBoxShapes = Shapes(
+    extraSmall = RoundedCornerShape(14.dp),
+    small = RoundedCornerShape(16.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(30.dp)
+)
+
+internal val LocalReducedMotion = staticCompositionLocalOf { false }
+
 @Composable
 fun SignalBoxTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = SignalBoxLightColorScheme,
-        content = content
-    )
+    CompositionLocalProvider(LocalReducedMotion provides rememberReducedMotion()) {
+        MaterialTheme(colorScheme = SignalBoxLightColorScheme, shapes = SignalBoxShapes, content = content)
+    }
 }

@@ -22,7 +22,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -114,21 +113,18 @@ fun NotificationSetupDialog(
             dismissOnClickOutside = false
         )
     ) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = SignalBoxPalette.CanvasBackground
-        ) {
+        AppleFrostedBackdrop(Modifier.fillMaxSize()) {
             Scaffold(
-                containerColor = SignalBoxPalette.CanvasBackground,
+                containerColor = Color.Transparent,
                 topBar = {
                     TopAppBar(
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = SignalBoxPalette.CanvasBackground,
+                            containerColor = SignalBoxPalette.GlassMutedSurface,
                             titleContentColor = SignalBoxPalette.InkPrimary
                         ),
                         title = {
                             Text(
-                                text = "通知监听与保活引导",
+                                text = "通知与后台运行",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -168,7 +164,7 @@ fun NotificationSetupDialog(
                             )
 
                             Text(
-                                text = "全程纯本地规则解析，不上传任何聊天内容，也不使用外挂或无障碍自动操作。开启后仅从 QQ、微信、学习通状态栏通知中提取作业与 DDL。",
+                                text = "允许信标箱读取状态栏中的 QQ、微信和学习通通知，在本机提取待办与截止时间。也可以关闭此页，稍后点首页的铃铛设置。",
                                 style = MaterialTheme.typography.bodySmall,
                                 lineHeight = 19.sp,
                                 color = SignalBoxPalette.InkSecondary
@@ -190,7 +186,7 @@ fun NotificationSetupDialog(
                                     )
                                 }
                             } else {
-                                Button(
+                                SpringButton(
                                     onClick = {
                                         NotificationPermissionHelper.openNotificationListenerSettings(context)
                                     },
@@ -371,7 +367,7 @@ fun NotificationSetupDialog(
                                     )
                                 }
 
-                                Button(
+                                SpringButton(
                                     onClick = {
                                         NotificationPermissionHelper.openBatteryOptimizationSettings(context)
                                     },
@@ -401,7 +397,7 @@ fun NotificationSetupDialog(
                             }
 
                             if (!status.postNotificationsGranted) {
-                                Button(
+                                SpringButton(
                                     onClick = {
                                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                                             !hasRequestedPostPermission

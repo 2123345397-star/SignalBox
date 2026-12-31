@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -145,16 +144,13 @@ fun AssignmentNamingDialog(
             dismissOnClickOutside = false
         )
     ) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = SignalBoxPalette.CanvasBackground
-        ) {
+        AppleFrostedBackdrop(Modifier.fillMaxSize()) {
             Scaffold(
-                containerColor = SignalBoxPalette.CanvasBackground,
+                containerColor = Color.Transparent,
                 topBar = {
                     TopAppBar(
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = SignalBoxPalette.CanvasBackground,
+                            containerColor = SignalBoxPalette.GlassMutedSurface,
                             titleContentColor = SignalBoxPalette.InkPrimary
                         ),
                         title = {
@@ -266,7 +262,7 @@ fun AssignmentNamingDialog(
                                 )
                             }
 
-                            Button(
+                            SpringButton(
                                 onClick = {
                                     val editedProfile = buildProfileToSave(
                                         includeTeacherTemplate = false,

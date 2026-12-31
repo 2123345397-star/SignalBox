@@ -6,9 +6,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -18,10 +18,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.signalbox.app.ui.theme.SignalBoxPalette
 import com.signalbox.domain.model.SignalType
 import com.signalbox.domain.parser.ParsedDeadline
 import java.time.format.DateTimeFormatter
@@ -45,23 +47,25 @@ fun QuickAddDialog(
     ) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var title by remember { mutableStateOf("") }
-    var courseOrGroup by remember { mutableStateOf("") }
-    var selectedType by remember { mutableStateOf(SignalType.PERSONAL_TODO) }
-    var deadlineInput by remember { mutableStateOf("") }
-    var submissionMethod by remember { mutableStateOf("") }
-    var namingTemplate by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
-    var localError by remember { mutableStateOf<String?>(null) }
+    var title by rememberSaveable { mutableStateOf("") }
+    var courseOrGroup by rememberSaveable { mutableStateOf("") }
+    var selectedType by rememberSaveable { mutableStateOf(SignalType.PERSONAL_TODO) }
+    var deadlineInput by rememberSaveable { mutableStateOf("") }
+    var submissionMethod by rememberSaveable { mutableStateOf("") }
+    var namingTemplate by rememberSaveable { mutableStateOf("") }
+    var note by rememberSaveable { mutableStateOf("") }
+    var localError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val displayError = localError ?: errorMessage
     val parsedDeadline = remember(deadlineInput) { parseDeadline(deadlineInput) }
 
     AlertDialog(
+        shape = RoundedCornerShape(30.dp),
+        containerColor = SignalBoxPalette.CardMutedSurface,
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "手动极速添加（自建）",
+                text = "新建待办",
                 fontWeight = FontWeight.SemiBold
             )
         },
@@ -126,11 +130,11 @@ fun QuickAddDialog(
                         onValueChange = { deadlineInput = it },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        label = { Text("截止时间（支持自然语言）") },
-                        placeholder = { Text("如：明天23:59 / 本周五下午5点半 / 12月25日") }
+                        label = { Text("截止时间") },
+                        placeholder = { Text("例如明天 23:59，或本周五下午 5 点半") }
                     )
                     val previewText = when {
-                        deadlineInput.isBlank() -> "未填写截止时间（将归入“待补时间”）"
+                        deadlineInput.isBlank() -> "留空即可稍后补充"
                         parsedDeadline != null -> {
                             val defaultHint = if (parsedDeadline.isDateOnlyDefaulted) "（默认补全时刻）" else ""
                             "识别结果：${parsedDeadline.dateTime.format(quickAddPreviewFormatter)}$defaultHint"
@@ -179,7 +183,7 @@ fun QuickAddDialog(
             }
         },
         confirmButton = {
-            Button(
+            SpringButton(
                 onClick = {
                     if (title.isBlank()) {
                         localError = "请先填写待办标题"
