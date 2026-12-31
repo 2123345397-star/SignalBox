@@ -1,9 +1,17 @@
 <div align="center">
   <img src="docs/images/cover.png" width="100%" alt="SignalBox 信标箱">
-  <h1>群消息再多，也知道下一份作业什么时候交。</h1>
-  <p>把学习通作业、QQ 和微信群通知收进一张 Android 待办清单。<br>相同的作业合在一起，改期的作业留给你确认。</p>
+  <h1>下一份作业，什么时候交？</h1>
+  <p>信标箱把学习通作业、QQ 和微信群通知收进一张 Android 待办清单。<br>同一份作业保留多个来源，截止时间有变时交给你确认。</p>
   <p><a href="#试一条通知">试一条通知</a>　·　<a href="#安装与构建">安装与构建</a>　·　<a href="#数据与权限">数据与权限</a>　·　<a href="https://github.com/2123345397-star/SignalBox/issues">反馈问题</a></p>
 </div>
+
+<p align="center">
+  <a href="docs/images/home.webp"><img src="docs/images/home.webp" width="32%" alt="待办清单，按来源筛选并查看截止提醒"></a>
+  <a href="docs/images/import.webp"><img src="docs/images/import.webp" width="32%" alt="导入小Q汇总，核对解析结果"></a>
+  <a href="docs/images/naming.webp"><img src="docs/images/naming.webp" width="32%" alt="按老师的模板生成文件名"></a>
+  <br>
+  <sub>清单、导入与命名工具 · 使用示例数据渲染　<a href="docs/images/motion.webp">观看交互动图</a></sub>
+</p>
 
 ## 试一条通知
 
