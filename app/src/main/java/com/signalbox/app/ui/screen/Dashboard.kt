@@ -57,7 +57,8 @@ internal fun Dashboard(
     guard: NotificationGuardStatus,
     onNotifications: () -> Unit,
     onSettings: () -> Unit,
-    onUrgency: () -> Unit
+    onUrgency: () -> Unit,
+    onCommands: () -> Unit
 ) {
     val notificationState = when {
         !guard.listenerEnabled -> "通知监听未开启"
@@ -69,6 +70,8 @@ internal fun Dashboard(
             SignalIcon(Glyph.BOX, Modifier.padding(start = 6.dp).size(26.dp))
             Text("信标箱", Modifier.padding(start = 9.dp).weight(1f),
                 fontWeight = FontWeight.Bold, fontSize = 21.sp, color = Palette.InkPrimary)
+            RoundAction(Glyph.COMMAND, "命令菜单", onCommands)
+            Spacer(Modifier.width(8.dp))
             RoundAction(Glyph.BELL, notificationState, onNotifications,
                 alert = !guard.listenerEnabled || !guard.isKeepAliveAndAlertReady)
             Spacer(Modifier.width(8.dp))
