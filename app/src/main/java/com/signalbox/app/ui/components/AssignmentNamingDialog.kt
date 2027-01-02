@@ -40,8 +40,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.signalbox.app.data.local.AssignmentNamingProfile
 import com.signalbox.app.ui.theme.SignalBoxPalette
 import com.signalbox.domain.model.SignalItem
@@ -136,14 +134,7 @@ fun AssignmentNamingDialog(
         )
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = false
-        )
-    ) {
+    ExpandingPage(onDismissRequest = onDismiss) { close ->
         AppleFrostedBackdrop(Modifier.fillMaxSize()) {
             Scaffold(
                 containerColor = Color.Transparent,
@@ -161,7 +152,7 @@ fun AssignmentNamingDialog(
                             )
                         },
                         actions = {
-                            TextButton(onClick = onDismiss) {
+                            TextButton(onClick = close) {
                                 Text(
                                     text = "关闭",
                                     color = SignalBoxPalette.InkSecondary,
@@ -272,7 +263,7 @@ fun AssignmentNamingDialog(
                                         onSaveProfile(editedProfile)
                                     }
                                     if (onCopyFileName(previewFileName)) {
-                                        onDismiss()
+                                        close()
                                     }
                                 },
                                 enabled = previewFileName.isNotBlank(),

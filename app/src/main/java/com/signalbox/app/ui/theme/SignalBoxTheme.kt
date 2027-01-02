@@ -1,14 +1,17 @@
 package com.signalbox.app.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Shapes
-import androidx.compose.ui.unit.dp
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import com.signalbox.app.ui.components.LocalTapOrigin
+import com.signalbox.app.ui.components.TapOrigin
 import com.signalbox.app.ui.components.rememberReducedMotion
 
 /**
@@ -17,7 +20,7 @@ import com.signalbox.app.ui.components.rememberReducedMotion
 object SignalBoxPalette {
     val CanvasBackground = Color(0xFFF1F5FA)
     val CardSurface = Color(0xFFFFFFFF)
-    val GlassSurface = Color(0xEDFFFFFF)
+    val GlassSurface = Color(0xCCFFFFFF)
     val GlassMutedSurface = Color(0xDDF7FAFF)
     val CardMutedSurface = Color(0xFFF6F8FC)
     val CardBorder = Color(0xFFE3E8F2)
@@ -83,7 +86,10 @@ internal val LocalReducedMotion = staticCompositionLocalOf { false }
 
 @Composable
 fun SignalBoxTheme(content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalReducedMotion provides rememberReducedMotion()) {
+    CompositionLocalProvider(
+        LocalReducedMotion provides rememberReducedMotion(),
+        LocalTapOrigin provides remember { TapOrigin() }
+    ) {
         MaterialTheme(colorScheme = SignalBoxLightColorScheme, shapes = SignalBoxShapes, content = content)
     }
 }

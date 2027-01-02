@@ -57,8 +57,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -206,17 +204,7 @@ fun StudyAssistantSettingsDialog(
         gentleSoundEnabled = gentleSoundEnabled
     )
 
-    Dialog(
-        onDismissRequest = {
-            stopPreview()
-            onDismiss()
-        },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = false
-        )
-    ) {
+    ExpandingPage(onDismissRequest = { stopPreview(); onDismiss() }) { close ->
         AppleFrostedBackdrop(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = Color.Transparent,
@@ -228,10 +216,7 @@ fun StudyAssistantSettingsDialog(
                     title = { Text("设置", fontWeight = FontWeight.SemiBold) },
                     navigationIcon = {
                         TextButton(
-                            onClick = {
-                                stopPreview()
-                                onDismiss()
-                            }
+                            onClick = close
                         ) { Text("取消") }
                     },
                     actions = {
@@ -252,7 +237,7 @@ fun StudyAssistantSettingsDialog(
                                     )
                                 )
                                 onSaveReminderPreferences(currentReminderPrefs())
-                                onDismiss()
+                                close()
                             }
                         ) { Text("保存") }
                     }

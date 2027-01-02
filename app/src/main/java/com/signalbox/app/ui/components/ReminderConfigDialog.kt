@@ -49,8 +49,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -131,14 +129,7 @@ fun ReminderConfigDialog(
         previewPlan.count { it.intensity == ReminderIntensity.STRONG_ALARM }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = false
-        )
-    ) {
+    ExpandingPage(onDismissRequest = onDismiss) { close ->
         AppleFrostedBackdrop(Modifier.fillMaxSize()) {
             Scaffold(
                 containerColor = Color.Transparent,
@@ -156,7 +147,7 @@ fun ReminderConfigDialog(
                             )
                         },
                         actions = {
-                            TextButton(onClick = onDismiss, enabled = !isSaving) {
+                            TextButton(onClick = close, enabled = !isSaving) {
                                 Text(
                                     text = "取消",
                                     color = SignalBoxPalette.InkSecondary,

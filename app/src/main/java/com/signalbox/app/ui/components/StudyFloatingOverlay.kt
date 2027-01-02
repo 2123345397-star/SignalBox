@@ -728,6 +728,7 @@ fun StudyExplainSheet(
     }
 
     ModalBottomSheet(
+        modifier = Modifier.expandFromTap(sheet = true),
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = sheetBg,
