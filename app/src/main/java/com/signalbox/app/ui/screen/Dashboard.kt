@@ -4,6 +4,7 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectableGroup
@@ -24,25 +25,29 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.unit.IntOffset
-import kotlin.math.abs
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.signalbox.app.ui.SourceFilter
+import com.signalbox.app.ui.components.GlassActions
 import com.signalbox.app.ui.components.Glyph
 import com.signalbox.app.ui.components.SignalIcon
+import com.signalbox.app.ui.components.SingleRebound
 import com.signalbox.app.ui.components.SpringButton
-import com.signalbox.app.ui.components.glassRim
+import com.signalbox.app.ui.components.expandFromTap
+import com.signalbox.app.ui.components.glassCapsule
 import com.signalbox.app.ui.components.springClick
+import com.signalbox.app.ui.components.trackTapOrigin
 import com.signalbox.app.ui.theme.LocalReducedMotion
 import com.signalbox.app.ui.theme.SignalBoxPalette as Palette
 import com.signalbox.app.util.NotificationGuardStatus
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlin.math.abs
 
 internal data class DashboardMetrics(
     val pendingCount: Int,
@@ -57,8 +62,7 @@ internal fun Dashboard(
     guard: NotificationGuardStatus,
     onNotifications: () -> Unit,
     onSettings: () -> Unit,
-    onUrgency: () -> Unit,
-    onCommands: () -> Unit
+    onUrgency: () -> Unit
 ) {
     val notificationState = when {
         !guard.listenerEnabled -> "通知监听未开启"
@@ -70,12 +74,10 @@ internal fun Dashboard(
             SignalIcon(Glyph.BOX, Modifier.padding(start = 6.dp).size(26.dp))
             Text("信标箱", Modifier.padding(start = 9.dp).weight(1f),
                 fontWeight = FontWeight.Bold, fontSize = 21.sp, color = Palette.InkPrimary)
-            RoundAction(Glyph.COMMAND, "命令菜单", onCommands)
-            Spacer(Modifier.width(8.dp))
-            RoundAction(Glyph.BELL, notificationState, onNotifications,
-                alert = !guard.listenerEnabled || !guard.isKeepAliveAndAlertReady)
-            Spacer(Modifier.width(8.dp))
-            RoundAction(Glyph.SETTINGS, "设置", onSettings)
+            GlassActions(
+                notificationState, !guard.listenerEnabled || !guard.isKeepAliveAndAlertReady,
+                onNotifications, onSettings
+            )
         }
         Spacer(Modifier.height(8.dp))
         Box(
@@ -134,26 +136,23 @@ private fun Count(value: Int) {
         letterSpacing = (-2).sp, color = Palette.InkPrimary)
 }
 
-@Composable
-private fun RoundAction(icon: Glyph, label: String, onClick: () -> Unit, alert: Boolean = false) {
-    Box(
-        Modifier.size(48.dp).clip(CircleShape).background(Color(0x85FFFFFF))
-            .border(1.dp, glassRim, CircleShape).semantics { contentDescription = label }
-            .springClick(onClick = onClick), contentAlignment = Alignment.Center
-    ) {
-        SignalIcon(icon)
-        if (alert) Box(Modifier.offset(x = 9.dp, y = (-9).dp).size(9.dp)
-            .background(Palette.SignalOrange, CircleShape).border(1.dp, Color.White, CircleShape))
-    }
-}
-
 // A still, resolution-independent echo of the orange beacon in the launcher icon.
 @Composable
 internal fun SignalOrb(modifier: Modifier) {
     Spacer(modifier.drawWithCache {
-        val r = size.minDimension * 0.24f
+        val r = size.minDimension * 0.215f
         val orb = size.center - Offset(0f, r * 0.45f)
-        val base = size.center + Offset(0f, r * 0.85f)
+        val base = size.center + Offset(0f, r * 1.18f)
+        val radius = r * 1.54f
+        val shell = Brush.radialGradient(
+            0f to Color(0x36FFFFFF), 0.68f to Color(0x10D6F6FF),
+            0.84f to Color(0x6BC8EEFF), 0.94f to Color(0x565B92D9),
+            1f to Color(0xBCFFFFFF), center = orb, radius = radius
+        )
+        val halo = Brush.linearGradient(
+            0f to Color.White, 0.36f to Color(0xB2FFFFFF), 0.55f to Color(0x394783D8), 1f to Color.White,
+            start = orb - Offset(radius, radius), end = orb + Offset(radius, radius)
+        )
         val sphere = Brush.radialGradient(
             0f to Color(0xFFFFEDC9), 0.24f to Color(0xFFFF994B),
             0.6f to Color(0xFFFE5013), 0.79f to Color(0xFFED4011),
@@ -167,12 +166,20 @@ internal fun SignalOrb(modifier: Modifier) {
         val glow = Brush.radialGradient(listOf(Color(0x88F56323), Color.Transparent), base, r * 1.2f)
         onDrawBehind {
             for (i in 0..3) {
-                val w = r * (1.08f + i * 0.31f)
+                val w = r * (1.08f + i * 0.39f)
                 val h = w * 0.32f
                 drawOval(Color.White.copy(alpha = 0.96f - i * 0.15f), base - Offset(w, h),
                     Size(2 * w, 2 * h), style = Stroke(1.dp.toPx()))
             }
             drawCircle(glow, r * 1.2f, base)
+            drawCircle(shell, radius, orb)
+            drawCircle(halo, radius, orb, style = Stroke(1.2.dp.toPx()))
+            drawArc(Color(0xE0FFFFFF), 208f, 59f, false,
+                orb - Offset(radius, radius) * 0.92f, Size(radius, radius) * 1.84f,
+                style = Stroke(2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
+            drawArc(Color(0xA2FFFFFF), 22f, 35f, false,
+                orb - Offset(radius, radius) * 0.86f, Size(radius, radius) * 1.72f,
+                style = Stroke(3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
             drawCircle(sphere, r, orb)
             drawCircle(reflected, r, orb, style = Stroke(1.dp.toPx()))
             drawArc(Color(0xD9FFFFFF), 214f, 42f, false,
@@ -207,14 +214,14 @@ internal fun SourceFilterStrip(
                     color = Palette.InkSecondary)
             }
         }
-        BoxWithConstraints(Modifier.fillMaxWidth().clip(CircleShape)
-            .background(Color(0x80FFFFFF)).border(1.dp, glassRim, CircleShape).padding(horizontal = 4.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().background(Color(0x50FFFFFF), CircleShape)
+            .glassCapsule().padding(horizontal = 4.dp)) {
             val filters = SourceFilter.entries
             val cell = maxOf(maxWidth / filters.size, with(LocalDensity.current) { 13.sp.toDp() * 3 + 12.dp }, 48.dp)
             val reduced = LocalReducedMotion.current
             val target = cell * selectedFilter.ordinal
             val x by animateDpAsState(target,
-                if (reduced) snap() else spring(0.74f, 490f), label = "sourceLens")
+                if (reduced) snap() else tween(355, easing = SingleRebound), label = "sourceLens")
             Box(Modifier.horizontalScroll(rememberScrollState()).selectableGroup()) {
                 Box(Modifier.matchParentSize().offset { IntOffset(x.roundToPx(), 0) }.padding(vertical = 4.dp)) {
                     Box(Modifier.width(cell).fillMaxHeight().graphicsLayer {
@@ -223,7 +230,7 @@ internal fun SourceFilterStrip(
                         scaleX = 1f + travel * 0.16f
                         scaleY = 1f - travel * 0.06f
                     }.shadow(3.dp, CircleShape)
-                        .background(Palette.InkPrimary, CircleShape))
+                        .glassCapsule(blue = true))
                 }
                 Row {
                     filters.forEach { filter ->
@@ -252,8 +259,7 @@ internal fun RowScope.DockAction(
 ) {
     Column(
         Modifier.weight(1f).clip(CircleShape)
-            .then(if (primary) Modifier.background(Brush.linearGradient(
-                listOf(Palette.Ocean, Palette.InkPrimary))) else Modifier)
+            .then(if (primary) Modifier.glassCapsule(blue = true) else Modifier)
             .springClick(depth = 0.085f, onClick = onClick)
             .heightIn(min = 58.dp).padding(vertical = 5.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
@@ -275,7 +281,10 @@ internal fun CourseSheet(
     onLogin: () -> Unit, onBrowse: () -> Unit, onSync: () -> Unit,
     onDisconnect: () -> Unit, onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Palette.CanvasBackground) {
+    ModalBottomSheet(
+        modifier = Modifier.expandFromTap(sheet = true).trackTapOrigin(),
+        onDismissRequest = onDismiss, containerColor = Palette.CanvasBackground
+    ) {
         Column(Modifier.padding(horizontal = 22.dp).padding(bottom = 18.dp)
             .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("学习通", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)

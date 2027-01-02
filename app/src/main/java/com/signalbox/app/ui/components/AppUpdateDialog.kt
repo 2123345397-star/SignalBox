@@ -34,6 +34,7 @@ fun AppUpdateDialog(
         .orEmpty()
 
     AlertDialog(
+        modifier = Modifier.expandFromTap(),
         onDismissRequest = { if (!isDownloading) onDismiss() },
         title = {
             Text(

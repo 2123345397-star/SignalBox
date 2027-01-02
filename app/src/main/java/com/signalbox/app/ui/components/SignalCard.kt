@@ -4,6 +4,7 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -266,7 +268,9 @@ fun SignalCard(
             AnimatedVisibility(
                 visible = expanded,
                 enter = if (reduced) EnterTransition.None else
-                    expandVertically(spring(0.8f, 460f), expandFrom = Alignment.Top) + fadeIn(),
+                    expandVertically(spring(0.8f, 460f), expandFrom = Alignment.Top) +
+                        scaleIn(tween(330, easing = SingleRebound), initialScale = 0.88f,
+                            transformOrigin = TransformOrigin(0.9f, 0f)) + fadeIn(tween(165)),
                 exit = if (reduced) ExitTransition.None else
                     shrinkVertically(spring(0.95f, 650f), shrinkTowards = Alignment.Top) + fadeOut()
             ) {

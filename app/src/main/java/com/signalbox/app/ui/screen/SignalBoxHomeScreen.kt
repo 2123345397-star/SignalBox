@@ -46,13 +46,11 @@ import com.signalbox.app.service.SignalNotificationListenerService
 import com.signalbox.app.ui.SignalBoxViewModel
 import com.signalbox.app.ui.SourceFilter
 import com.signalbox.app.ui.components.AppUpdateDialog
-import com.signalbox.app.ui.components.AppleFrostedBackdrop
 import com.signalbox.app.ui.components.AssignmentNamingDialog
 import com.signalbox.app.ui.components.BentoCard
-import com.signalbox.app.ui.components.Command
-import com.signalbox.app.ui.components.CommandMenu
 import com.signalbox.app.ui.components.GlassScaffold
 import com.signalbox.app.ui.components.Glyph
+import com.signalbox.app.ui.components.HomeGlassBackdrop
 import com.signalbox.app.ui.components.ImportSignalSheet
 import com.signalbox.app.ui.components.NotificationSetupDialog
 import com.signalbox.app.ui.components.PendingMergeSheet
@@ -66,6 +64,7 @@ import com.signalbox.app.ui.components.StudyAssistantSettingsDialog
 import com.signalbox.app.ui.components.SuspectedUpdateDialog
 import com.signalbox.app.ui.components.XuexitongLoginDialog
 import com.signalbox.app.ui.components.extractXuexitongHomeworkUrl
+import com.signalbox.app.ui.components.trackTapOrigin
 import com.signalbox.app.ui.theme.LocalReducedMotion
 import com.signalbox.app.ui.theme.SignalBoxPalette
 import com.signalbox.app.util.LocalImportMediaHelper
@@ -79,8 +78,6 @@ import kotlinx.coroutines.launch
 @Composable
 fun SignalBoxHomeScreen(
     viewModel: SignalBoxViewModel,
-    commandsOpen: Boolean,
-    setCommandsOpen: (Boolean) -> Unit,
     pendingNotificationAction: NotificationLaunchAction? = null,
     onConsumeNotificationAction: () -> Unit = {},
     pendingSharedImport: SharedImportPayload? = null,
@@ -207,7 +204,6 @@ fun SignalBoxHomeScreen(
         showQuickAddDialog = false
         showXuexitongLoginDialog = false
         showCourseSheet = false
-        setCommandsOpen(false)
         showSuspectedUpdateDialog = false
         showPendingMergeSheet = false
         showNotificationSetupDialog = false
@@ -254,7 +250,6 @@ fun SignalBoxHomeScreen(
         showQuickAddDialog = false
         showXuexitongLoginDialog = false
         showCourseSheet = false
-        setCommandsOpen(false)
         showSuspectedUpdateDialog = false
         showPendingMergeSheet = false
         showNotificationSetupDialog = false
@@ -340,46 +335,24 @@ fun SignalBoxHomeScreen(
         )
     }
 
-    fun executeCommand(command: Command) {
-        setCommandsOpen(false)
-        when (command) {
-            Command.COURSES -> showCourseSheet = true
-            Command.IMPORT -> {
+    val reduced = LocalReducedMotion.current
+    HomeGlassBackdrop(modifier = Modifier.fillMaxSize().trackTapOrigin()) {
+        GlassScaffold(snackbarHostState, dock = {
+            DockAction(if (uiState.isSyncingXuexitong) "同步中" else "学习通", Glyph.STUDY) {
+                showCourseSheet = true
+            }
+            DockAction("导入", Glyph.IMPORT) {
                 viewModel.clearImportError()
                 showImportSheet = true
             }
-            Command.NAME -> {
+            DockAction("命名", Glyph.FILE) {
                 namingTargetSignalId = null
                 showNamingDialog = true
             }
-            Command.NEW -> {
+            DockAction("新建", Glyph.ADD, primary = true) {
                 viewModel.clearQuickAddError()
                 showQuickAddDialog = true
             }
-            Command.NOTIFICATIONS -> showNotificationSetupDialog = true
-            Command.COMPLETED -> viewModel.toggleShowCompleted()
-            Command.SETTINGS -> showStudyAssistantSettingsDialog = true
-        }
-    }
-
-    if (commandsOpen) {
-        CommandMenu(
-            showCompleted = uiState.showCompleted,
-            initial = uiState.namingProfile.studentName.trim().take(1).ifBlank { "我" },
-            onCommand = ::executeCommand,
-            onDismiss = { setCommandsOpen(false) }
-        )
-    }
-
-    val reduced = LocalReducedMotion.current
-    AppleFrostedBackdrop(modifier = Modifier.fillMaxSize()) {
-        GlassScaffold(snackbarHostState, dock = {
-            DockAction(if (uiState.isSyncingXuexitong) "同步中" else "学习通", Glyph.STUDY) {
-                executeCommand(Command.COURSES)
-            }
-            DockAction("导入", Glyph.IMPORT) { executeCommand(Command.IMPORT) }
-            DockAction("命名", Glyph.FILE) { executeCommand(Command.NAME) }
-            DockAction("新建", Glyph.ADD, primary = true) { executeCommand(Command.NEW) }
         }) { bottomPadding ->
             LazyColumn(
                 state = listState,
@@ -391,9 +364,8 @@ fun SignalBoxHomeScreen(
                     Dashboard(
                         metrics = metrics,
                         guard = guardStatus,
-                        onCommands = { setCommandsOpen(true) },
-                        onNotifications = { executeCommand(Command.NOTIFICATIONS) },
-                        onSettings = { executeCommand(Command.SETTINGS) },
+                        onNotifications = { showNotificationSetupDialog = true },
+                        onSettings = { showStudyAssistantSettingsDialog = true },
                         onUrgency = {
                             if (metrics.activeConflictCount > 0) {
                                 val collidingTitles = uiState.allSignals

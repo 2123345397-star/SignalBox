@@ -29,7 +29,8 @@ import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -98,6 +99,25 @@ internal fun Modifier.springPress(source: MutableInteractionSource, depth: Float
     }
 }
 
+// Light wraps the upper left edge, then reappears along the lower
+// right. The darker inner band gives the curved wall visible thickness.
+internal fun Modifier.glassCapsule(blue: Boolean = false): Modifier {
+    val wash = if (blue) Brush.verticalGradient(
+        0f to Color(0xFF518FED), 0.14f to Color(0xFF255BB3),
+        0.62f to Color(0xFF103779), 0.88f to Color(0xFF194B98), 1f to Color(0xFF63BBF6)
+    ) else Brush.verticalGradient(
+        0f to Color(0xADFFFFFF), 0.22f to Color(0x44FFFFFF),
+        0.68f to Color(0x0AF5FCFF), 1f to Color(0x88EEFCFF)
+    )
+    val bevel = Brush.linearGradient(
+        0f to Color(0x7FFFFFFF), 0.24f to Color(0x1B2B6BAF),
+        0.70f to Color(0x102177D8), 1f to Color(0x9FFFFFFF)
+    )
+    return clip(CircleShape).background(wash)
+        .border(3.dp, bevel, CircleShape)
+        .border(1.dp, glassRim, CircleShape)
+}
+
 /** The list and dock share a bottom centre. Only the dock-sized sample is filtered. */
 @Composable
 internal fun GlassScaffold(
@@ -109,6 +129,8 @@ internal fun GlassScaffold(
         LocalView.current.isHardwareAccelerated
     val layer = if (live) rememberGraphicsLayer() else null
     val density = LocalDensity.current
+    val wallpaper = LocalWallpaper.current
+    var dockOrigin by remember { mutableStateOf(Offset.Zero) }
     var dockSize by remember { mutableStateOf(IntSize.Zero) }
     val dockHeight = with(density) { if (dockSize.height > 0) dockSize.height.toDp() else 72.dp }
     val gap = 12.dp
@@ -125,24 +147,31 @@ internal fun GlassScaffold(
         }
         // Fade the scroll edge under the controls without blocking list gestures.
         Box(Modifier.fillMaxWidth().height(dockHeight + 40.dp).background(
-            Brush.verticalGradient(listOf(Color.Transparent, Color(0x96E4F0FF), Color(0xFFE2EEFB)))
+            Brush.verticalGradient(0f to Color.Transparent, 0.4f to Color(0x48BADEFF),
+                0.86f to Color(0xFFA5CAFA), 1f to Color(0xFFA1C7F9))
         ))
         SnackbarHost(snackbar, Modifier.padding(bottom = dockHeight + gap))
         Box(
             Modifier.padding(horizontal = 16.dp).padding(bottom = gap)
                 .widthIn(max = 480.dp).fillMaxWidth()
-                .onSizeChanged { dockSize = it }
+                .onGloballyPositioned {
+                    dockSize = it.size
+                    dockOrigin = it.positionInRoot()
+                }
                 .shadow(12.dp, CircleShape, ambientColor = SignalBoxPalette.SoftShadowTint,
                     spotColor = SignalBoxPalette.InkSecondary)
                 .clip(CircleShape)
         ) {
             if (layer != null && dockSize.width > 0 && Build.VERSION.SDK_INT >= 31) {
                 val effect = remember(dockSize, density) {
-                    with(density) { lensEffect(dockSize, 8.dp.toPx()) }
+                    with(density) { lensEffect(dockSize, 3.dp.toPx()) }
                 }
                 Box(Modifier.matchParentSize().graphicsLayer { renderEffect = effect }
                     .drawBehind {
                         if (drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
+                            translate(-dockOrigin.x, -dockOrigin.y) {
+                                wallpaper?.draw(drawContext.canvas.nativeCanvas)
+                            }
                             translate((size.width - layer.size.width) / 2f,
                                 size.height + gap.toPx() - layer.size.height) { drawLayer(layer) }
                         }
@@ -153,10 +182,16 @@ internal fun GlassScaffold(
                     .drawBehind {
                         // A hardware window may also be drawn into a software bitmap.
                         val blurred = live && drawContext.canvas.nativeCanvas.isHardwareAccelerated
-                        drawRect(if (blurred) Color(0xA7ECF5FF) else Color(0xFCEAF3FF))
+                        if (!blurred) {
+                            // Opaque wallpaper keeps small labels legible on devices
+                            // without live blur, even over a scrolled task title.
+                            translate(-dockOrigin.x, -dockOrigin.y) {
+                                wallpaper?.draw(drawContext.canvas.nativeCanvas)
+                            }
+                        }
+                        drawRect(if (blurred) Color(0x73E1F1FF) else Color(0x90E2F2FF))
                     }
-                    .background(Brush.verticalGradient(listOf(Color(0x9FFFFFFF), Color(0x20FFFFFF), Color(0x64FFFFFF))))
-                    .border(1.5.dp, glassRim, CircleShape)
+                    .glassCapsule()
                     .padding(7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 content = dock
@@ -175,12 +210,19 @@ private fun lensEffect(size: IntSize, blur: Float): androidx.compose.ui.graphics
             uniform shader backdrop;
             uniform float2 bounds;
             half4 main(float2 p) {
-                float radius = bounds.y * 0.5;
+                float radius = min(bounds.x, bounds.y) * 0.5;
                 float2 axis = float2(clamp(p.x, radius, bounds.x - radius), radius);
                 float2 normal = (p - axis) / radius;
-                float edge = smoothstep(0.42, 1.0, length(normal));
-                half4 c = backdrop.eval(p - normal * edge * radius * 0.38);
-                return mix(c, half4(1.0), half(edge * edge * 0.28));
+                float depth = clamp(1.0 - length(normal), 0.0, 1.0);
+                float wall = exp(-depth * 7.0);
+                float2 sampleAt = p - normal * radius * (0.14 + 0.68 * wall);
+                float2 prism = normal * (radius * 0.07 * wall);
+                float3 c = float3(backdrop.eval(sampleAt + prism).r,
+                                  backdrop.eval(sampleAt).g, backdrop.eval(sampleAt - prism).b);
+                float spec = pow(abs(dot(normal, float2(0.51, 0.86))), 8.0);
+                c *= 1.0 - wall * float3(0.70, 0.49, 0.25);
+                c += spec * wall * 0.53;
+                return half4(half3(min(c, float3(1.0))), 1.0);
             }
         """)
         shader.setFloatUniform("bounds", size.width.toFloat(), size.height.toFloat())

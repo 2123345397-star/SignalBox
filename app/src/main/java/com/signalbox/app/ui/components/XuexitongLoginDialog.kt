@@ -46,8 +46,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -620,14 +618,7 @@ fun XuexitongLoginDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = false
-        )
-    ) {
+    ExpandingPage(onDismissRequest = onDismiss) { close ->
         Surface(modifier = Modifier.fillMaxSize()) {
             Scaffold(
                 topBar = {
@@ -645,7 +636,7 @@ fun XuexitongLoginDialog(
                             )
                         },
                         navigationIcon = {
-                            TextButton(onClick = onDismiss) { Text("关闭") }
+                            TextButton(onClick = close) { Text("关闭") }
                         },
                         actions = {
                             if (browseMode) {

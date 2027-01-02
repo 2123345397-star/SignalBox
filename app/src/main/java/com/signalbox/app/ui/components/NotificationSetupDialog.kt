@@ -51,8 +51,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -105,14 +103,7 @@ fun NotificationSetupDialog(
         onDismiss()
     }
 
-    Dialog(
-        onDismissRequest = handleDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = false
-        )
-    ) {
+    ExpandingPage(onDismissRequest = handleDismiss) { close ->
         AppleFrostedBackdrop(Modifier.fillMaxSize()) {
             Scaffold(
                 containerColor = Color.Transparent,
@@ -130,7 +121,7 @@ fun NotificationSetupDialog(
                             )
                         },
                         actions = {
-                            TextButton(onClick = handleDismiss) {
+                            TextButton(onClick = close) {
                                 Text(
                                     text = "关闭",
                                     color = SignalBoxPalette.InkSecondary,

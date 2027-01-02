@@ -40,6 +40,7 @@ fun SuspectedUpdateDialog(
     val matchPercent = (record.similarity * 100).roundToInt()
 
     AlertDialog(
+        modifier = Modifier.expandFromTap(),
         onDismissRequest = onDismiss,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
