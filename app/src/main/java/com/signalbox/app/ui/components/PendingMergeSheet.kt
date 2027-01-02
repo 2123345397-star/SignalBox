@@ -40,7 +40,7 @@ fun PendingMergeSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
-        modifier = Modifier.expandFromTap(sheet = true),
+        modifier = Modifier.expandFromTap(sheet = true).elasticHandle(sheetState),
         onDismissRequest = onDismiss,
         sheetState = sheetState
     ) {

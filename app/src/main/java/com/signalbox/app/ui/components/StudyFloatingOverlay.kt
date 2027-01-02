@@ -35,7 +35,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -545,7 +544,7 @@ fun StudyAnswerStripBar(
                             }
                         }
                         if (isExplaining) {
-                            CircularProgressIndicator(
+                            StrokeLoadingRing(
                                 modifier = Modifier.size(14.dp),
                                 strokeWidth = 2.dp,
                                 color = accent
@@ -554,7 +553,7 @@ fun StudyAnswerStripBar(
                     }
 
                     isExplaining -> {
-                        CircularProgressIndicator(
+                        StrokeLoadingRing(
                             modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
                             color = accent
@@ -728,7 +727,7 @@ fun StudyExplainSheet(
     }
 
     ModalBottomSheet(
-        modifier = Modifier.expandFromTap(sheet = true),
+        modifier = Modifier.expandFromTap(sheet = true).elasticHandle(sheetState),
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = sheetBg,
@@ -1018,7 +1017,7 @@ fun StudyExplainSheet(
                         modifier = Modifier.weight(1.6f)
                     ) {
                         if (isExplaining) {
-                            CircularProgressIndicator(
+                            StrokeLoadingRing(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
                                 color = Color.White

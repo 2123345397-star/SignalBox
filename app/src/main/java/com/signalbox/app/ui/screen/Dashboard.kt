@@ -1,6 +1,7 @@
 package com.signalbox.app.ui.screen
 
 import androidx.compose.animation.*
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -32,6 +33,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.signalbox.app.ui.SourceFilter
+import com.signalbox.app.ui.components.elasticHandle
+import com.signalbox.app.ui.components.rememberHoverMotion
+import com.signalbox.app.ui.components.hoverLayer
 import com.signalbox.app.ui.components.GlassActions
 import com.signalbox.app.ui.components.Glyph
 import com.signalbox.app.ui.components.SignalIcon
@@ -94,15 +98,7 @@ internal fun Dashboard(
             }
             Column(Modifier.padding(start = 6.dp, top = 6.dp, bottom = 6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (LocalReducedMotion.current) {
-                        Count(metrics.pendingCount)
-                    } else {
-                        AnimatedContent(metrics.pendingCount, transitionSpec = {
-                            val direction = if (targetState > initialState) 1 else -1
-                            (slideInVertically(spring(0.76f, 440f)) { direction * it / 2 } + fadeIn())
-                                .togetherWith(slideOutVertically { -direction * it / 2 } + fadeOut())
-                        }, label = "pendingCount") { Count(it) }
-                    }
+                    RollingCount(metrics.pendingCount)
                     Text("项待办", Modifier.padding(start = 12.dp, top = 20.dp),
                         fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = Palette.InkPrimary)
                 }
@@ -126,13 +122,30 @@ internal fun Dashboard(
 }
 
 @Composable
-private fun Count(value: Int) {
+private fun RollingCount(target: Int) {
+    if (LocalReducedMotion.current) {
+        Count(target)
+        return
+    }
+    val value by animateFloatAsState(target.toFloat(), spring(1f, 150f, 0.005f), label = "count")
+    val low = value.toInt()
+    val fraction = value - low
+    Box(Modifier.clip(androidx.compose.ui.graphics.RectangleShape)
+        .clearAndSetSemantics { contentDescription = target.toString() }) {
+        Count(low, Modifier.graphicsLayer { translationY = -fraction * size.height })
+        if (fraction > 0f) Count(low + 1,
+            Modifier.graphicsLayer { translationY = (1f - fraction) * size.height })
+    }
+}
+
+@Composable
+private fun Count(value: Int, modifier: Modifier = Modifier) {
     val font = when {
         value > 999 -> 34.sp
         value > 99 -> 48.sp
         else -> 64.sp
     }
-    Text("$value", fontWeight = FontWeight.Bold, fontSize = font, lineHeight = font * 1.06f,
+    Text("$value", modifier, fontWeight = FontWeight.Bold, fontSize = font, lineHeight = font * 1.06f,
         letterSpacing = (-2).sp, color = Palette.InkPrimary)
 }
 
@@ -255,10 +268,11 @@ internal fun SourceFilterStrip(
 
 @Composable
 internal fun RowScope.DockAction(
-    label: String, icon: Glyph, primary: Boolean = false, onClick: () -> Unit
+    label: String, icon: Glyph, primary: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit
 ) {
+    val hover = rememberHoverMotion()
     Column(
-        Modifier.weight(1f).clip(CircleShape)
+        modifier.weight(1f).then(hover.listen).hoverLayer(hover, 3f).clip(CircleShape)
             .then(if (primary) Modifier.glassCapsule(blue = true) else Modifier)
             .springClick(depth = 0.085f, onClick = onClick)
             .heightIn(min = 58.dp).padding(vertical = 5.dp),
@@ -281,8 +295,10 @@ internal fun CourseSheet(
     onLogin: () -> Unit, onBrowse: () -> Unit, onSync: () -> Unit,
     onDisconnect: () -> Unit, onDismiss: () -> Unit
 ) {
+    val sheetState = rememberModalBottomSheetState()
     ModalBottomSheet(
-        modifier = Modifier.expandFromTap(sheet = true).trackTapOrigin(),
+        sheetState = sheetState,
+        modifier = Modifier.expandFromTap(sheet = true).elasticHandle(sheetState).trackTapOrigin(),
         onDismissRequest = onDismiss, containerColor = Palette.CanvasBackground
     ) {
         Column(Modifier.padding(horizontal = 22.dp).padding(bottom = 18.dp)

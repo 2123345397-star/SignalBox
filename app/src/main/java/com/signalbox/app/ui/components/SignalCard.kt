@@ -144,18 +144,17 @@ fun SignalCard(
 
     val reduced = LocalReducedMotion.current
     val cardPress = remember { MutableInteractionSource() }
-    val arrow by animateFloatAsState(if (expanded) 180f else 0f,
-        if (reduced) snap() else spring(0.68f, 510f), label = "details")
+    val hover = rememberHoverMotion()
     Card(
         onClick = onOpenHomework ?: { expanded = !expanded },
         interactionSource = cardPress,
-        modifier = modifier.fillMaxWidth().springPress(cardPress, depth = 0.018f),
+        modifier = modifier.fillMaxWidth().then(hover.listen).hoverLayer(hover, 3f).springPress(cardPress, depth = 0.018f),
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = containerColor),
         elevation = CardDefaults.cardElevation(defaultElevation = if (isCompleted) 0.dp else 1.dp),
         border = BorderStroke(1.dp, borderColor)
     ) {
-        Column(Modifier.padding(start = 16.dp, top = 14.dp, end = 12.dp, bottom = 6.dp)) {
+        Column(Modifier.hoverLayer(hover, 1.5f).padding(start = 16.dp, top = 14.dp, end = 12.dp, bottom = 6.dp)) {
             val largeType = LocalDensity.current.fontScale > 1.25f
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 UrgencyPill(isCompleted, urgency)
@@ -262,7 +261,7 @@ fun SignalCard(
                 ) {
                     Text(if (expanded) "收起" else "详情", style = MaterialTheme.typography.labelMedium,
                         color = SignalBoxPalette.InkSecondary)
-                    SignalIcon(Glyph.DOWN, Modifier.size(16.dp).graphicsLayer { rotationZ = arrow })
+                    DetailsChevron(expanded, Modifier.size(16.dp), SignalBoxPalette.InkSecondary)
                 }
             }
             AnimatedVisibility(
