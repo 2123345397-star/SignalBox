@@ -140,7 +140,7 @@ fun ImportSignalSheet(
     }
 
     ModalBottomSheet(
-        modifier = Modifier.expandFromTap(sheet = true),
+        modifier = Modifier.expandFromTap(sheet = true).elasticHandle(sheetState),
         onDismissRequest = {
             cancelLocalTasks()
             onDismiss()

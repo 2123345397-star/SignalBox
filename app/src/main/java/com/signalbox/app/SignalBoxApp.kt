@@ -11,14 +11,13 @@ import com.signalbox.app.data.study.StudyAssistantClient
 import com.signalbox.app.data.xuexitong.XuexitongCookieStore
 import com.signalbox.app.data.xuexitong.XuexitongSyncClient
 import com.signalbox.app.data.xuexitong.XuexitongSyncWorker
+import com.signalbox.app.reminder.ReminderRefresh
 import com.signalbox.app.reminder.ReminderScheduler
 import com.signalbox.app.service.NotificationAlertHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -29,8 +28,7 @@ class SignalBoxApp : Application() {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val rescheduleMutex = Mutex()
-    private val debounceLock = Any()
-    private var rescheduleDebounceJob: Job? = null
+    private val reminderRefresh = ReminderRefresh(appScope, ::refreshAlarms)
 
     val database: SignalBoxDatabase by lazy {
         SignalBoxDatabase.create(applicationContext)
@@ -90,20 +88,12 @@ class SignalBoxApp : Application() {
     }
 
     fun triggerReminderReschedule() {
-        synchronized(debounceLock) {
-            rescheduleDebounceJob?.cancel()
-            rescheduleDebounceJob = appScope.launch {
-                delay(RESCHEDULE_DEBOUNCE_MS)
-                rescheduleRemindersNow(force = false)
-            }
-        }
+        reminderRefresh.request()
     }
 
-    suspend fun rescheduleRemindersNow(force: Boolean = false) {
-        synchronized(debounceLock) {
-            rescheduleDebounceJob?.cancel()
-            rescheduleDebounceJob = null
-        }
+    suspend fun rescheduleRemindersNow(force: Boolean = false) = reminderRefresh.now(force)
+
+    private suspend fun refreshAlarms(force: Boolean) {
         withContext(Dispatchers.IO) {
             try {
                 rescheduleMutex.withLock {
@@ -125,6 +115,5 @@ class SignalBoxApp : Application() {
 
     companion object {
         private const val KEY_DEMO_SEEDED = "demo_seeded"
-        private const val RESCHEDULE_DEBOUNCE_MS = 350L
     }
 }

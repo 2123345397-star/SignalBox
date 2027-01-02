@@ -4,6 +4,7 @@ import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +19,16 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -111,6 +122,7 @@ internal fun Modifier.expandFromTap(sheet: Boolean = false): Modifier {
 @Composable
 internal fun ExpandingPage(
     onDismissRequest: () -> Unit,
+    capsuleBounds: Rect? = null,
     content: @Composable (close: () -> Unit) -> Unit
 ) {
     val pivot = rememberPivot(sheet = false)
@@ -131,20 +143,37 @@ internal fun ExpandingPage(
             onDispose { }
         }
         val progress = remember { Animatable(if (reduced) 1f else 0f) }
+        val capsule = capsuleBounds?.takeUnless { it.isEmpty }
+        val fluid = spring<Float>(dampingRatio = 1f, stiffness = 390f)
         LaunchedEffect(closing, reduced) {
             if (closing) {
-                if (!reduced) progress.animateTo(0f, tween(205, easing = FastOutLinearInEasing))
+                if (!reduced) progress.animateTo(0f, if (capsule != null) fluid else tween(205, easing = FastOutLinearInEasing))
                 dismiss()
             } else if (reduced) {
                 progress.snapTo(1f)
             } else {
-                progress.animateTo(1f, tween(440, easing = SingleRebound))
+                progress.animateTo(1f, if (capsule != null) fluid else tween(440, easing = SingleRebound))
             }
         }
         Box(Modifier.fillMaxSize().drawBehind {
             drawRect(Color(0xFF061932), alpha = 0.17f * progress.value.coerceIn(0f, 1f))
         }) {
-            Box(Modifier.fillMaxSize().trackTapOrigin().graphicsLayer {
+            val reveal = if (capsule != null && !reduced) {
+                var origin by remember { mutableStateOf(Offset.Zero) }
+                val outline = remember { Path() }
+                Modifier.onGloballyPositioned { origin = it.positionOnScreen() }.drawWithContent {
+                    val p = progress.value.coerceIn(0f, 1f)
+                    if (p >= 1f) drawContent() else {
+                        val bounds = lerp(capsule.translate(-origin), Rect(Offset.Zero, size), p)
+                        outline.reset()
+                        outline.addRoundRect(RoundRect(bounds, CornerRadius(capsule.height * 0.5f * (1f - p))))
+                        clipPath(outline) {
+                            this@drawWithContent.drawContent()
+                            drawRect(Color(0xFF3154D1), alpha = (1f - 2f * p).coerceAtLeast(0f))
+                        }
+                    }
+                }
+            } else Modifier.graphicsLayer {
                 val p = progress.value
                 transformOrigin = pivot
                 scaleX = pageScale(p, 0.24f)
@@ -152,7 +181,8 @@ internal fun ExpandingPage(
                 alpha = (p * 4f).coerceIn(0f, 1f)
                 clip = p < 1f
                 if (clip) shape = RoundedCornerShape((48f * (1f - p)).dp)
-            }) { content(close) }
+            }
+            Box(Modifier.fillMaxSize().trackTapOrigin().then(reveal)) { content(close) }
             // Ignore a second tap on a disappearing page (e.g. Save).
             if (closing) Box(Modifier.fillMaxSize().pointerInput(Unit) {
                 awaitPointerEventScope {

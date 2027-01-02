@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,6 +31,7 @@ private val quickAddPreviewFormatter: DateTimeFormatter = DateTimeFormatter.ofPa
 
 @Composable
 fun QuickAddDialog(
+    capsuleBounds: Rect? = null,
     isSubmitting: Boolean = false,
     errorMessage: String? = null,
     onClearError: () -> Unit = {},
@@ -57,7 +59,7 @@ fun QuickAddDialog(
     val displayError = localError ?: errorMessage
     val parsedDeadline = remember(deadlineInput) { parseDeadline(deadlineInput) }
 
-    ExpandingPage(onDismissRequest = onDismiss) { close ->
+    ExpandingPage(onDismissRequest = onDismiss, capsuleBounds = capsuleBounds) { close ->
         AppleFrostedBackdrop(Modifier.fillMaxSize()) {
             Column(
                 Modifier.align(Alignment.TopCenter).widthIn(max = 640.dp)

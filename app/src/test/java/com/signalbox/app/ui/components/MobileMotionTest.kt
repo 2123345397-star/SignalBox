@@ -7,6 +7,16 @@ import org.junit.jupiter.api.Test
 
 class MobileMotionTest {
     @Test
+    fun sheetResistanceIsSymmetricAndLevelsOffAtBothEdges() {
+        val offsets = (0..100).map { resistedPull(it.toFloat(), 16f) }
+        assertEquals(0f, offsets.first())
+        assertTrue(offsets.last() < 16f)
+        assertTrue(offsets.zipWithNext().all { (a, b) -> b > a })
+        assertTrue(offsets[1] - offsets[0] > offsets[100] - offsets[99])
+        assertEquals(-offsets.last(), resistedPull(-100f, 16f))
+    }
+
+    @Test
     fun bridgeFormsBeforeTheCirclesTouch() {
         assertTrue(innerEdge(halfSeparation(0f) / GlassRadius) > 0f)
         val approaching = halfSeparation(0.4f)

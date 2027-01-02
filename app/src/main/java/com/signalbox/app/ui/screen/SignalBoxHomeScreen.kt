@@ -56,7 +56,11 @@ import com.signalbox.app.ui.components.NotificationSetupDialog
 import com.signalbox.app.ui.components.PendingMergeSheet
 import com.signalbox.app.ui.components.QuickAddDialog
 import com.signalbox.app.ui.components.ReminderConfigDialog
-import com.signalbox.app.ui.components.ScrollDrivenRevealCard
+import com.signalbox.app.ui.components.StrokeLoadingRing
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionOnScreen
+import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.geometry.Rect
 import com.signalbox.app.ui.components.SignalCard
 import com.signalbox.app.ui.components.SignalSkeletonCard
 import com.signalbox.app.ui.components.StaggeredSpringItem
@@ -97,6 +101,7 @@ fun SignalBoxHomeScreen(
 
     var showCourseSheet by remember { mutableStateOf(false) }
     var showImportSheet by remember { mutableStateOf(false) }
+    var newButtonBounds by remember { mutableStateOf<Rect?>(null) }
     var showQuickAddDialog by rememberSaveable { mutableStateOf(false) }
     var showXuexitongLoginDialog by remember { mutableStateOf(false) }
     var xuexitongBrowseMode by remember { mutableStateOf(false) }
@@ -349,7 +354,8 @@ fun SignalBoxHomeScreen(
                 namingTargetSignalId = null
                 showNamingDialog = true
             }
-            DockAction("新建", Glyph.ADD, primary = true) {
+            DockAction("新建", Glyph.ADD, primary = true,
+                modifier = Modifier.onGloballyPositioned { newButtonBounds = Rect(it.positionOnScreen(), it.size.toSize()) }) {
                 viewModel.clearQuickAddError()
                 showQuickAddDialog = true
             }
@@ -456,10 +462,9 @@ fun SignalBoxHomeScreen(
                         }
                     }
                 } else {
-                    itemsIndexed(uiState.visibleSignals, key = { _, it -> it.id }) { _, item ->
-                        ScrollDrivenRevealCard(
-                            itemKey = item.id,
-                            listState = listState,
+                    itemsIndexed(uiState.visibleSignals, key = { _, it -> it.id }) { index, item ->
+                        StaggeredSpringItem(
+                            index = index,
                             modifier = (if (reduced) Modifier else Modifier.animateItem(
                                 // Expanded details already animate their height. A second placement
                                 // spring would drag the next card across the unfolding text.
@@ -519,6 +524,8 @@ fun SignalBoxHomeScreen(
                             updateUiState.isChecking -> "检查中…"
                             else -> "检查更新"
                         }
+                        if (updateUiState.isChecking) StrokeLoadingRing(
+                            Modifier.padding(end = 8.dp).size(16.dp), 2.dp, SignalBoxPalette.InkMuted)
                         Text("SignalBox v${BuildConfig.VERSION_NAME}  ·  $action",
                             style = MaterialTheme.typography.labelMedium, color = SignalBoxPalette.InkMuted)
                     }
@@ -570,6 +577,7 @@ fun SignalBoxHomeScreen(
 
     if (showQuickAddDialog) {
         QuickAddDialog(
+            capsuleBounds = newButtonBounds,
             isSubmitting = uiState.isSubmitting,
             errorMessage = uiState.quickAddError,
             onClearError = viewModel::clearQuickAddError,

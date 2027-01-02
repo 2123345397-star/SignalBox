@@ -36,7 +36,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,7 +55,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -188,58 +186,6 @@ fun BentoCard(
             .then(clickModifier),
         content = content
     )
-}
-
-/**
- * Scroll-driven reveal wrapper for LazyColumn cards.
- * Reads [LazyListState.layoutInfo] strictly inside [graphicsLayer] so scrolling triggers zero
- * recompositions or relayouts while smoothly animating cards entering from the viewport bottom.
- */
-@Composable
-fun ScrollDrivenRevealCard(
-    itemKey: Any,
-    listState: LazyListState,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit
-) {
-    if (LocalReducedMotion.current) {
-        Box(modifier = modifier) {
-            content()
-        }
-        return
-    }
-    Box(
-        modifier = modifier.graphicsLayer {
-            val layoutInfo = listState.layoutInfo
-            val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == itemKey }
-            val progress = if (itemInfo == null) {
-                1f
-            } else {
-                val viewportEnd = layoutInfo.viewportEndOffset
-                val viewportHeight = (viewportEnd - layoutInfo.viewportStartOffset).coerceAtLeast(1)
-                val distanceFromBottom = (viewportEnd - itemInfo.offset).toFloat()
-                // Reveal strictly within the bottom entry zone so cards above the fold remain 100% visible
-                val revealZonePx = minOf(
-                    itemInfo.size.toFloat() * 0.65f,
-                    viewportHeight * 0.20f
-                ).coerceAtLeast(100f)
-                (distanceFromBottom / revealZonePx).coerceIn(0f, 1f)
-            }
-
-            // Cubic ease-out for gentle deceleration on arrival
-            val inv = 1f - progress
-            val eased = 1f - inv * inv * inv
-
-            transformOrigin = TransformOrigin.Center
-            translationY = 50f * (1f - eased)
-            val scale = 0.92f + 0.08f * eased
-            scaleX = scale
-            scaleY = scale
-            alpha = eased
-        }
-    ) {
-        content()
-    }
 }
 
 /**
